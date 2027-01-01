@@ -99,6 +99,12 @@ merged-48k→24k 实测 corr = 0.999861（>12 kHz 反正正是重采样抗混叠
 音色即你编码的 `--ref-wav`/`--ref-text`；音量匹配在 `prompt_rms < 0.1` 时
 按 `prompt_rms/0.1` 缩放输出（generate_cpu 语义）。
 
+**条件强度（`--rms`）是响度旋钮。** `rms_norm` 只增强安静音频（绝不衰减），
+因此安静的参考录音配默认 `--rms 0.01` 得不到增强：prompt 特征偏弱，模型输出
+可能音量小且不均匀——中段塌到近静音。调高 `--rms`（0.2–0.4）可放大 prompt
+特征，得到更响、更均匀的语音。固化的 `prompt_rms`（原始录音 rms）独立驱动
+音量匹配缩放，与 `--rms` 无关。
+
 ### 6. HTTP 服务（`src/server.cpp`）
 
 与参考 Python 服务协议兼容：`GET /tts_stream`（int16 PCM 24 kHz）、

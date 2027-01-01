@@ -117,6 +117,14 @@ no mel extraction and needs no Whisper/transcriber. The cloned voice is
 whatever `--ref-wav`/`--ref-text` you encode; volume matching scales output
 by `prompt_rms/0.1` when `prompt_rms < 0.1` (generate_cpu semantics).
 
+**Conditioning strength (`--rms`) is a loudness knob.** `rms_norm` only boosts
+quiet audio (never attenuates), so a quiet reference recording with the default
+`--rms 0.01` gets no boost: the prompt features stay weak, and the model's
+output can be quiet and uneven — collapsing to near-silence mid-sentence.
+Raising `--rms` (0.2–0.4) scales the prompt features up and produces louder,
+even speech. The frozen `prompt_rms` (the original recording's rms) drives the
+volume-matching scale independently of `--rms`.
+
 ### 6. HTTP server (`src/server.cpp`)
 
 Protocol-compatible with the reference Python service: `GET /tts_stream`

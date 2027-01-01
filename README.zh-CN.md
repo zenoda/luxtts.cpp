@@ -16,7 +16,7 @@ CPU 合成，零样本参考音色，24 kHz 单声道。点击即可播放/下�
 | 语言 | 样例 | 文本 |
 |---|---|---|
 | 中文 | [demo/zh.wav](demo/zh.wav) | 现在是2027年1月1日中午12点30分，欢迎使用纯C++实现的文本转语音引擎。 |
-| English | [demo/en.wav](demo/en.wav) | Hello! This is luxtts.cpp. The engine runs on a plain CPU in 2027 without any Python dependency. |
+| English | [demo/en.wav](demo/en.wav) | Hello, this is a text to speech engine running on a plain CPU. It needs no Python at all. |
 
 ## 特性
 
@@ -78,6 +78,8 @@ python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin 
 ```
 
 `--ref-wav`/`--ref-text` 决定你听到的声音：运行时按该参考音频的音色合成。`--luxtts-src`（LuxTTS 克隆，默认 `../LuxTTS`）与 `--model-dir`（检查点，默认 `models/luxtts`）可按脚本覆盖，也可用环境变量 `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`。
+
+参考录音偏安静？调高 `encode_prompt.py --rms`（如 0.2–0.4）——条件强度决定输出响度；默认 `0.01` 在安静参考上会得到偏弱且音量塌陷的语音（见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)）。
 
 ### 运行
 

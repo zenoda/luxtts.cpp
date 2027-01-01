@@ -16,7 +16,7 @@ Synthesized on CPU with the zero-shot reference voice; 24 kHz mono. Click to pla
 | Language | Sample | Text |
 |---|---|---|
 | 中文 | [demo/zh.wav](demo/zh.wav) | 现在是2027年1月1日中午12点30分，欢迎使用纯C++实现的文本转语音引擎。 |
-| English | [demo/en.wav](demo/en.wav) | Hello! This is luxtts.cpp. The engine runs on a plain CPU in 2027 without any Python dependency. |
+| English | [demo/en.wav](demo/en.wav) | Hello, this is a text to speech engine running on a plain CPU. It needs no Python at all. |
 
 ## Features
 
@@ -79,6 +79,8 @@ python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin 
 ```
 
 `--ref-wav`/`--ref-text` decide the voice you hear: the runtime synthesizes in the timbre of that reference audio. Defaults for `--luxtts-src` (LuxTTS clone, `../LuxTTS`) and `--model-dir` (checkpoint, `models/luxtts`) can be overridden per script or via `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`.
+
+Quiet reference recording? Raise `encode_prompt.py --rms` (e.g. 0.2–0.4) — conditioning strength controls output loudness; the default `0.01` gives weak, uneven speech on quiet references (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 
 ### Run
 
