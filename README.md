@@ -113,6 +113,36 @@ Notes:
 - The reference carries over its style, range and loudness. A quiet recording yields quiet output — raise `--rms` (0.2–0.4) to compensate; the default `0.01` gives weak, uneven speech on quiet references (details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 - One voice per deployment: the HTTP protocol carries no per-request voice parameter (same as the reference service); switching voices means re-encoding + restarting the service.
 
+## Fixing mispronunciations
+
+Readings come from the dumped frontend dictionaries (pypinyin-based). When a word is read wrong — polyphones are the common case — add a fix and regenerate:
+
+1. Add the word (or a single character) to `export/polophone_fixes.json`, one reading per character:
+
+```json
+{
+  "查查": [["chá"], ["chá"]],
+  "嚼": [["jiáo"]],
+  "东西": [["dōng"], ["xi"]]
+}
+```
+
+   Toned readings (ā á ǎ à …) set tones 1–4 explicitly; an untoned reading (e.g. `xi`) is neutral tone (5).
+
+2. Regenerate the dictionaries — required, because the runtime only reads the dumped files:
+
+```sh
+python3 export/convert_dicts.py
+```
+
+3. No rebuild needed: restart the server (the CLI picks changes up automatically). Verify with:
+
+```sh
+./src/build/luxtts-cli --models models --dump-tokens "查查"
+```
+
+The file ships with the production 查查 fix already applied — the default pypinyin dictionary misreads it as zhāzhā.
+
 ## HTTP API
 
 | Endpoint | Response |

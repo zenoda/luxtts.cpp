@@ -112,6 +112,36 @@ python3 export/encode_prompt.py --ref-wav voice.wav --ref-text "voice.wav 的准
 - 参考音频的风格、音域、响度会被带过来：安静的录音产出偏轻的语音——调高 `--rms`（0.2–0.4）补偿；默认 `0.01` 在安静参考上会得到偏弱且音量塌陷的语音（详见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)）。
 - 一个部署一个音色：HTTP 协议没有按请求的音色参数（官方服务同样如此）；换音色 = 重新编码 + 重启服务。
 
+## 错音修正
+
+读音来自转储的前端词典（基于 pypinyin）。某个词读错——多音字最常见——时，加修正并重新生成：
+
+1. 在 `export/polophone_fixes.json` 添加词（或单字），逐字一个读音：
+
+```json
+{
+  "查查": [["chá"], ["chá"]],
+  "嚼": [["jiáo"]],
+  "东西": [["dōng"], ["xi"]]
+}
+```
+
+   带声调符号（ā á ǎ à…）= 显式声调 1–4；不带声调（如 `xi`）= 轻声（5）。
+
+2. 重新生成词典——此步必须，运行时只读转储后的文件：
+
+```sh
+python3 export/convert_dicts.py
+```
+
+3. 无需重编译：重启 server（CLI 自动生效）。验证：
+
+```sh
+./src/build/luxtts-cli --models models --dump-tokens "查查"
+```
+
+文件里已带生产的 查查 修正——pypinyin 默认词典会误读为 zhāzhā。
+
 ## HTTP API
 
 | 端点 | 响应 |
