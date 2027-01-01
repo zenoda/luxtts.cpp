@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -308,28 +309,44 @@ void handle_connection(int fd, luxtts::Pipeline & pl, std::mutex & gen_lock) {
             if (text.empty()) {
                 send_response(fd, 400, "Bad Request", "text/plain", "empty text", keep_alive);
             } else {
-                std::lock_guard<std::mutex> lock(gen_lock);
-                auto t0 = std::chrono::steady_clock::now();
-                auto audio = pl.synthesize(text);
-                auto pcm = pcm16(audio);
-                double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                std::fprintf(stderr, "[tts_stream] %zu chars -> %.2fs audio in %.2fs\n", text.size(),
-                             pcm.size() / 24000.0, el);
-                std::string body_str(reinterpret_cast<const char *>(pcm.data()), pcm.size() * 2);
-                send_response(fd, 200, "OK", "audio/x-pcm", body_str, keep_alive);
+                try {
+                    std::lock_guard<std::mutex> lock(gen_lock);
+                    auto t0 = std::chrono::steady_clock::now();
+                    auto audio = pl.synthesize(text);
+                    auto pcm = pcm16(audio);
+                    double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    std::fprintf(stderr, "[tts_stream] %zu chars -> %.2fs audio in %.2fs\n", text.size(),
+                                 pcm.size() / 24000.0, el);
+                    std::string body_str(reinterpret_cast<const char *>(pcm.data()), pcm.size() * 2);
+                    send_response(fd, 200, "OK", "audio/x-pcm", body_str, keep_alive);
+                } catch (const std::invalid_argument & e) {
+                    std::fprintf(stderr, "[tts_stream] bad text: %s\n", e.what());
+                    send_response(fd, 400, "Bad Request", "text/plain", e.what(), keep_alive);
+                } catch (const std::exception & e) {
+                    std::fprintf(stderr, "[tts_stream] synthesis error: %s\n", e.what());
+                    send_response(fd, 500, "Internal Server Error", "text/plain", "synthesis failed", keep_alive);
+                }
             }
         } else if (path == "/tts" && req.method == "POST") {
             std::string text = json_string_field(body, "text");
             if (text.empty()) {
                 send_response(fd, 400, "Bad Request", "text/plain", "empty text", keep_alive);
             } else {
-                std::lock_guard<std::mutex> lock(gen_lock);
-                auto audio = pl.synthesize(text);
-                auto pcm = pcm16(audio);
-                std::string wav = wav_header(int(pcm.size() * 2));
-                wav.append(reinterpret_cast<const char *>(pcm.data()), pcm.size() * 2);
-                std::fprintf(stderr, "[tts] %zu chars -> %.2fs wav\n", text.size(), pcm.size() / 24000.0);
-                send_response(fd, 200, "OK", "audio/wav", wav, keep_alive);
+                try {
+                    std::lock_guard<std::mutex> lock(gen_lock);
+                    auto audio = pl.synthesize(text);
+                    auto pcm = pcm16(audio);
+                    std::string wav = wav_header(int(pcm.size() * 2));
+                    wav.append(reinterpret_cast<const char *>(pcm.data()), pcm.size() * 2);
+                    std::fprintf(stderr, "[tts] %zu chars -> %.2fs wav\n", text.size(), pcm.size() / 24000.0);
+                    send_response(fd, 200, "OK", "audio/wav", wav, keep_alive);
+                } catch (const std::invalid_argument & e) {
+                    std::fprintf(stderr, "[tts] bad text: %s\n", e.what());
+                    send_response(fd, 400, "Bad Request", "text/plain", e.what(), keep_alive);
+                } catch (const std::exception & e) {
+                    std::fprintf(stderr, "[tts] synthesis error: %s\n", e.what());
+                    send_response(fd, 500, "Internal Server Error", "text/plain", "synthesis failed", keep_alive);
+                }
             }
         } else {
             send_response(fd, 404, "Not Found", "text/plain", "not found", keep_alive);

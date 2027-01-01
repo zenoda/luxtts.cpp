@@ -143,6 +143,11 @@ void Pipeline::load(const std::string & models_dir, const std::string & espeak_d
 
 std::vector<float> Pipeline::synthesize(const std::string & text, PipelineStats * stats) {
     auto ids = fe_.text_to_token_ids(text);
+    if (ids.empty()) {
+        // T_out would be 0 -> vocoder gets a zero-sized input (ORT error);
+        // surface it as a clean input error instead (callers map it to 400)
+        throw std::invalid_argument("text produces no synthesizable tokens (empty or unsupported content)");
+    }
     std::vector<int64_t> toks(ids.begin(), ids.end());
     return synthesize_tokens(toks, stats);
 }
