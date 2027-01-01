@@ -1,0 +1,16 @@
+[Unit]
+Description=luxtts.cpp native TTS（C++/ORT，LuxTTS 生产语义，端口 9013）
+After=network.target
+
+[Service]
+WorkingDirectory=/home/chengda/mate-services/luxtts.cpp
+Environment=PORT=9013
+Environment=THREADS=16
+Environment=MODELS_DIR=/home/chengda/mate-services/luxtts.cpp/models
+Environment=ESPEAK_DATA=/home/chengda/mate-services/luxtts.cpp/espeak-data
+ExecStart=/home/chengda/mate-services/luxtts.cpp/bin/luxtts-server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
