@@ -78,9 +78,7 @@ python3 export/vocoder_export.py --ref-wav $REF                    # vocoder_fro
 python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin — the cloned voice
 ```
 
-`--ref-wav`/`--ref-text` decide the voice you hear: the runtime synthesizes in the timbre of that reference audio. Defaults for `--luxtts-src` (LuxTTS clone, `../LuxTTS`) and `--model-dir` (checkpoint, `models/luxtts`) can be overridden per script or via `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`.
-
-Quiet reference recording? Raise `encode_prompt.py --rms` (e.g. 0.2–0.4) — conditioning strength controls output loudness; the default `0.01` gives weak, uneven speech on quiet references (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+Defaults for `--luxtts-src` (LuxTTS clone, `../LuxTTS`) and `--model-dir` (checkpoint, `models/luxtts`) can be overridden per script or via `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`. The voice itself is covered in [Voice cloning](#voice-cloning).
 
 ### Run
 
@@ -91,6 +89,29 @@ Quiet reference recording? Raise `encode_prompt.py --rms` (e.g. 0.2–0.4) — c
 # HTTP service (run from the repo root, or set MODELS_DIR/ESPEAK_DATA explicitly)
 ./src/build/luxtts-server
 ```
+
+## Voice cloning
+
+The voice is the timbre of your reference audio — LuxTTS is zero-shot: no training, no fine-tuning; a few seconds of reference audio is enough.
+
+`prompt.bin` is a frozen offline encoding of the reference audio (mel features + prompt tokens + loudness). The pure-C++ runtime only reads it; all encoding happens in `export/encode_prompt.py` (build-time Python).
+
+```sh
+# 1. Reference audio: 3–10 s of clean, consistent speech + its exact transcript
+# 2. Encode (seconds, CPU only; the first 5 s of the reference are used)
+python3 export/encode_prompt.py --ref-wav voice.wav --ref-text "exact transcript of voice.wav" --rms 0.3
+
+# 3. CLI and server now synthesize in that voice
+./src/build/luxtts-cli --models models --text "any text" --out out.wav
+```
+
+**To change the voice**, re-run the encoding with a different `--ref-wav` / `--ref-text` — no model re-export, no rebuild, no GPU.
+
+Notes:
+
+- The transcript must match the audio exactly; misalignment degrades the cloned timbre.
+- The reference carries over its style, range and loudness. A quiet recording yields quiet output — raise `--rms` (0.2–0.4) to compensate; the default `0.01` gives weak, uneven speech on quiet references (details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+- One voice per deployment: the HTTP protocol carries no per-request voice parameter (same as the reference service); switching voices means re-encoding + restarting the service.
 
 ## HTTP API
 

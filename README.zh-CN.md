@@ -77,9 +77,7 @@ python3 export/vocoder_export.py --ref-wav $REF                    # vocoder_fro
 python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin —— 被克隆的音色
 ```
 
-`--ref-wav`/`--ref-text` 决定你听到的声音：运行时按该参考音频的音色合成。`--luxtts-src`（LuxTTS 克隆，默认 `../LuxTTS`）与 `--model-dir`（检查点，默认 `models/luxtts`）可按脚本覆盖，也可用环境变量 `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`。
-
-参考录音偏安静？调高 `encode_prompt.py --rms`（如 0.2–0.4）——条件强度决定输出响度；默认 `0.01` 在安静参考上会得到偏弱且音量塌陷的语音（见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)）。
+`--luxtts-src`（LuxTTS 克隆，默认 `../LuxTTS`）与 `--model-dir`（检查点，默认 `models/luxtts`）可按脚本覆盖，也可用环境变量 `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`。音色本身见[音色克隆](#音色克隆)一节。
 
 ### 运行
 
@@ -90,6 +88,29 @@ python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin 
 # HTTP 服务（在仓库根目录运行，或显式设置 MODELS_DIR/ESPEAK_DATA）
 ./src/build/luxtts-server
 ```
+
+## 音色克隆
+
+音色即参考音频的音色——LuxTTS 是零样本的：无需训练、无需微调，几秒参考音频即可。
+
+`prompt.bin` 是参考音频的固化离线编码（mel 特征 + prompt token + 响度）；纯 C++ 运行时只读取它，全部编码发生在 `export/encode_prompt.py`（构建期 Python）。
+
+```sh
+# 1. 参考音频：3–10 秒干净、风格一致的语音 + 它的准确转写文本
+# 2. 编码（数秒，仅 CPU；取参考音频的前 5 秒）
+python3 export/encode_prompt.py --ref-wav voice.wav --ref-text "voice.wav 的准确转写" --rms 0.3
+
+# 3. CLI 与 server 立即以该音色合成
+./src/build/luxtts-cli --models models --text "任意文本" --out out.wav
+```
+
+**更换音色**：用不同的 `--ref-wav` / `--ref-text` 重新编码即可——无需重新导出模型、无需重编译、无需 GPU。
+
+注意：
+
+- 转写必须与音频严格一致；错位会降低克隆音色质量。
+- 参考音频的风格、音域、响度会被带过来：安静的录音产出偏轻的语音——调高 `--rms`（0.2–0.4）补偿；默认 `0.01` 在安静参考上会得到偏弱且音量塌陷的语音（详见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)）。
+- 一个部署一个音色：HTTP 协议没有按请求的音色参数（官方服务同样如此）；换音色 = 重新编码 + 重启服务。
 
 ## HTTP API
 
