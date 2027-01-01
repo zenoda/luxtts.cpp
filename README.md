@@ -58,7 +58,13 @@ cmake --build src/build -j
 
 ### Model assets (build-time only)
 
-Runtime assets live in `models/` (not in this repo). Produce them once with the export scripts — Python + torch are needed at this step only; the runtime is pure C++:
+Runtime assets live in `models/` (not in this repo). **Fast path — prebuilt package**: download the packaged runtime files (no Python/torch needed):
+
+```sh
+modelscope download --model zenoda/luxtts.cpp-models --local-dir models
+```
+
+— then jump to [Run](#run). To produce the assets yourself instead (different LuxTTS version, inspecting the pipeline, customizing dictionaries/voice), use the export scripts below — Python + torch are needed at this step only; the runtime is pure C++:
 
 ```sh
 pip install -r export/requirements.txt

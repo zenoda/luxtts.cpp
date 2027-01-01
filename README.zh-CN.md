@@ -57,7 +57,13 @@ cmake --build src/build -j
 
 ### 模型资产（仅构建期）
 
-运行时资产位于 `models/`（不入库）。用 export 脚本一次性生成 —— 此步骤需要 Python + torch；运行时是纯 C++：
+运行时资产位于 `models/`（不入库）。**快速通道——预打包资产**：直接下载打包好的运行时文件（无需 Python/torch）：
+
+```sh
+modelscope download --model zenoda/luxtts.cpp-models --local-dir models
+```
+
+——然后直接进入[运行](#运行)一节。也可以自行生成（更换 LuxTTS 版本、检查流水线、定制词典/音色）：用下面的 export 脚本——此步骤需要 Python + torch；运行时是纯 C++：
 
 ```sh
 pip install -r export/requirements.txt
