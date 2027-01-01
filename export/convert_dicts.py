@@ -6,7 +6,7 @@ Outputs:
   phrases.tsv    phrase -> per-char first readings (TONE3, space separated) — whole-phrase matching
   singles.tsv    char -> first reading (TONE3) — per-char fallback
   syllables.tsv  TONE3 syllable -> separate_pinyin tokens (comma separated) — precomputed initial/final split
-  tokens.txt     copy of the token vocabulary (359 entries)
+  tokens.txt     copy of the token vocabulary (360 entries)
   jieba_words.txt  jieba dictionary words (segmentation coverage)
   corpus.jsonl   golden corpus {text, jieba_segs, token_strings, token_ids} — C++ parity baseline
 

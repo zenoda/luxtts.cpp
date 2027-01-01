@@ -77,6 +77,22 @@ python3 export/vocoder_export.py --ref-wav $REF                    # vocoder_fro
 python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin —— 被克隆的音色
 ```
 
+`models/` 最终内容（~0.5 GB，全部由运行时消费）：
+
+| 文件 | 大小 | 用途 | 来源 |
+|---|---|---|---|
+| `text_encoder_prod.onnx` | ~17 MB | 文本编码器（生产时长公式） | `export/export_prod.py` |
+| `fm_decoder.onnx` | ~455 MB | 流匹配解码器（4 步锚点采样） | 从 LuxTTS 检查点复制 |
+| `vocoder_front.onnx` | ~52 MB | 声码器前端：mel → 幅度/相位（自包含） | `export/vocoder_export.py` |
+| `prompt.bin` | ~0.2 MB | 固化的参考音色编码 | `export/encode_prompt.py` |
+| `frontend/phrases.tsv` | ~1.2 MB | 短语 → 逐字读音（47k 条） | `export/convert_dicts.py` |
+| `frontend/singles.tsv` | ~0.4 MB | 单字 → 读音（44k 条） | `export/convert_dicts.py` |
+| `frontend/syllables.tsv` | ~17 KB | TONE3 音节 → 声母/韵母 token 拆分（预计算） | `export/convert_dicts.py` |
+| `frontend/tokens.txt` | ~3 KB | token 词表（~360 项） | 检查点复制 |
+| `frontend/jieba_words.txt` | ~3.4 MB | 分词词表（349k 条） | `export/convert_dicts.py` |
+
+`export/convert_dicts.py` 还会产出 `frontend/corpus.jsonl` —— 测试黄金语料（仅 `tests/parity_harness.py` 使用），运行时不加载。英文前端的 espeak-ng 数据**不在** `models/` 下——经 `ESPEAK_DATA` / `--espeak-data` 配置。
+
 `--luxtts-src`（LuxTTS 克隆，默认 `../LuxTTS`）与 `--model-dir`（检查点，默认 `models/luxtts`）可按脚本覆盖，也可用环境变量 `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`。音色本身见[音色克隆](#音色克隆)一节。
 
 ### 运行

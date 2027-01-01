@@ -78,6 +78,22 @@ python3 export/vocoder_export.py --ref-wav $REF                    # vocoder_fro
 python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin — the cloned voice
 ```
 
+What ends up in `models/` (~0.5 GB, all runtime-consumed):
+
+| File | Size | Purpose | Produced by |
+|---|---|---|---|
+| `text_encoder_prod.onnx` | ~17 MB | text encoder (production duration formula) | `export/export_prod.py` |
+| `fm_decoder.onnx` | ~455 MB | flow-matching decoder (4-step anchor sampler) | copied from the LuxTTS checkpoint |
+| `vocoder_front.onnx` | ~52 MB | vocoder front: mel → magnitude/phase (self-contained) | `export/vocoder_export.py` |
+| `prompt.bin` | ~0.2 MB | frozen reference-voice encoding | `export/encode_prompt.py` |
+| `frontend/phrases.tsv` | ~1.2 MB | phrase → per-char readings (47k entries) | `export/convert_dicts.py` |
+| `frontend/singles.tsv` | ~0.4 MB | single char → reading (44k entries) | `export/convert_dicts.py` |
+| `frontend/syllables.tsv` | ~17 KB | TONE3 syllable → initial/final token split (precomputed) | `export/convert_dicts.py` |
+| `frontend/tokens.txt` | ~3 KB | token vocabulary (~360 entries) | copied from the checkpoint |
+| `frontend/jieba_words.txt` | ~3.4 MB | segmentation word list (349k entries) | `export/convert_dicts.py` |
+
+`export/convert_dicts.py` also emits `frontend/corpus.jsonl` — a golden corpus for tests (used only by `tests/parity_harness.py`), not loaded at runtime. The espeak-ng data for the English frontend is **not** under `models/` — configure it via `ESPEAK_DATA` / `--espeak-data`.
+
 Defaults for `--luxtts-src` (LuxTTS clone, `../LuxTTS`) and `--model-dir` (checkpoint, `models/luxtts`) can be overridden per script or via `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`. The voice itself is covered in [Voice cloning](#voice-cloning).
 
 ### Run
