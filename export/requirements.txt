@@ -1,0 +1,32 @@
+# Build-time (export) Python environment for the export/ scripts.
+# The runtime itself is pure C++ — nothing here is needed to run luxtts-cli/server.
+# Mirrors the dependency set of ysharma3501/LuxTTS (verified working: torch 2.16,
+# CPU-only). Install with: pip install -r export/requirements.txt
+#
+# Note: piper_phonemize wheels for all platforms come from the k2-fsa index:
+#   pip install piper_phonemize -f https://k2-fsa.github.io/icefall/piper_phonemize.html
+
+torch
+torchaudio
+numpy
+soundfile
+librosa
+onnxruntime
+
+# ZipVoice/LuxTTS model stack
+lhotse
+huggingface_hub
+safetensors
+vocos
+pydub
+transformers<=4.57.6
+git+https://github.com/ysharma3501/LinaCodec.git
+
+# Frontend dictionaries / normalization (used by convert_dicts.py and tests/)
+pypinyin
+jieba
+cn2an
+inflect
+piper_phonemize
+
+setuptools<81

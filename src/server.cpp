@@ -1,14 +1,20 @@
-// luxtts-server：原生 TTS HTTP 服务——协议对齐 luxtts_server.py（网关零改动）。
+// luxtts-server: native TTS HTTP service — protocol-compatible with the
+// reference luxtts_server.py (wire drop-in replacement).
 //
-//   GET  /tts_stream?text=  → int16 PCM 24kHz（Content-Length 整体响应；网关自行 100ms 重对齐）
-//   POST /tts               → body {"text": ..., "stream": ...} → WAV（1ch/16bit/24kHz）
-//   GET  /healthz           → {"ok":true,"model":"LuxTTS-native","sr":24000,...}
+//   GET  /tts_stream?text=  -> int16 PCM 24kHz (whole-response Content-Length;
+//                              clients re-chunk for streaming as needed)
+//   POST /tts               -> body {"text": ...} -> WAV (1ch/16bit/24kHz)
+//   GET  /healthz           -> {"ok":true,"model":"LuxTTS-native","sr":24000,...}
 //
-// 极简 HTTP/1.1 实现（无外部依赖）：keep-alive 连接循环、Content-Length 请求体、
-// 百分号解码（+ 亦作空格——Go url.Values.Encode 语义）、空闲超时关连接、SIGPIPE 忽略。
-// 合成串行化（生产 vocos 共享状态同款锁模式；对话场景天然串行）。
+// Minimal HTTP/1.1 implementation (no external dependencies): keep-alive loop,
+// Content-Length request bodies, percent-decoding ('+' also decodes to space —
+// Go url.Values.Encode semantics), idle timeout, SIGPIPE ignored.
+// Synthesis is serialized (same lock pattern as the production vocos shared
+// state; conversational traffic is naturally serial).
 //
-// 环境：PORT（默认 9014）/ MODELS_DIR / ESPEAK_DATA / THREADS（默认 16）。
+// Env: PORT (default 9014) / MODELS_DIR (default ./models) /
+//      ESPEAK_DATA (default third_party/piper-phonemize/espeak-ng-data) /
+//      THREADS (default 16). Run from the repo root or set the env vars.
 
 #include <arpa/inet.h>
 #include <csignal>
@@ -32,7 +38,7 @@
 
 namespace {
 
-// ---------- 音频工具 ----------
+// ---------- audio helpers ----------
 
 std::vector<int16_t> pcm16(const std::vector<float> & audio) {
     std::vector<int16_t> out(audio.size());
@@ -62,7 +68,7 @@ std::string wav_header(int data_size) {
     return h;
 }
 
-// ---------- HTTP 工具 ----------
+// ---------- HTTP helpers ----------
 
 std::string url_decode(const std::string & s) {
     std::string out;
@@ -81,7 +87,8 @@ std::string url_decode(const std::string & s) {
     return out;
 }
 
-// 查询串取参数（Go url.Values.Encode 语义：& 分隔、+/%20 皆空格）
+// Query-string parameter lookup (Go url.Values.Encode semantics: & separated,
+// both '+' and %20 decode to space)
 std::string query_param(const std::string & query, const std::string & key) {
     size_t pos = 0;
     while (pos < query.size()) {
@@ -98,6 +105,9 @@ std::string query_param(const std::string & query, const std::string & key) {
     return "";
 }
 
+// Extract a JSON string field (flat {"key": "..."} bodies only). Handles
+// backslash escapes and \uXXXX including UTF-16 surrogate pairs. Malformed
+// input yields "" (never throws — this runs on a detached thread).
 std::string json_string_field(const std::string & body, const std::string & key) {
     std::string pat = "\"" + key + "\"";
     size_t p = body.find(pat);
@@ -109,41 +119,54 @@ std::string json_string_field(const std::string & body, const std::string & key)
     if (p >= body.size() || body[p] != '"') return "";
     ++p;
     std::string out;
-    while (p < body.size() && body[p] != '"') {
-        if (body[p] == '\\' && p + 1 < body.size()) {
-            char e = body[++p];
-            switch (e) {
-                case 'n': out += '\n'; break;
-                case 'r': out += '\r'; break;
-                case 't': out += '\t'; break;
-                case 'u': {
-                    if (p + 4 < body.size()) {
-                        unsigned cp = std::stoul(body.substr(p + 1, 4), nullptr, 16);
-                        p += 4;
-                        if (cp < 0x80) out += static_cast<char>(cp);
-                        else if (cp < 0x800) {
-                            out += static_cast<char>(0xC0 | (cp >> 6));
-                            out += static_cast<char>(0x80 | (cp & 0x3F));
-                        } else if (cp < 0x10000) {
-                            out += static_cast<char>(0xE0 | (cp >> 12));
-                            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-                            out += static_cast<char>(0x80 | (cp & 0x3F));
-                        } else {
-                            out += static_cast<char>(0xF0 | (cp >> 18));
-                            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-                            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-                            out += static_cast<char>(0x80 | (cp & 0x3F));
+    try {
+        while (p < body.size() && body[p] != '"') {
+            if (body[p] == '\\' && p + 1 < body.size()) {
+                char e = body[++p];
+                switch (e) {
+                    case 'n': out += '\n'; break;
+                    case 'r': out += '\r'; break;
+                    case 't': out += '\t'; break;
+                    case 'u': {
+                        if (p + 4 < body.size()) {
+                            unsigned cp = std::stoul(body.substr(p + 1, 4), nullptr, 16);
+                            p += 4;
+                            // UTF-16 surrogate pair: \uD83D\uDE00 -> one code point
+                            if (cp >= 0xD800 && cp <= 0xDBFF && p + 6 < body.size() &&
+                                body[p] == '\\' && body[p + 1] == 'u') {
+                                unsigned lo = std::stoul(body.substr(p + 2, 4), nullptr, 16);
+                                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                    p += 6;
+                                }
+                            }
+                            if (cp < 0x80) out += static_cast<char>(cp);
+                            else if (cp < 0x800) {
+                                out += static_cast<char>(0xC0 | (cp >> 6));
+                                out += static_cast<char>(0x80 | (cp & 0x3F));
+                            } else if (cp < 0x10000) {
+                                out += static_cast<char>(0xE0 | (cp >> 12));
+                                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                                out += static_cast<char>(0x80 | (cp & 0x3F));
+                            } else {
+                                out += static_cast<char>(0xF0 | (cp >> 18));
+                                out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                                out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                                out += static_cast<char>(0x80 | (cp & 0x3F));
+                            }
                         }
+                        break;
                     }
-                    break;
+                    default: out += e;
                 }
-                default: out += e;
+                ++p;
+            } else {
+                out += body[p];
+                ++p;
             }
-            ++p;
-        } else {
-            out += body[p];
-            ++p;
         }
+    } catch (const std::exception &) {
+        return "";
     }
     return out;
 }
@@ -169,17 +192,16 @@ void send_response(int fd, int status, const char * status_text, const std::stri
     if (!body.empty()) send_all(fd, body.data(), body.size());
 }
 
-// ---------- 请求解析 ----------
+// ---------- request parsing ----------
 
 struct Request {
     std::string method, target, version;
-    // headers（小写键）
     std::string content_length_str;
     bool close = false;
     bool valid = false;
 };
 
-// 读请求头至 \r\n\r\n；返回 false=超时/关闭/超限
+// Read request headers up to \r\n\r\n; false = timeout/closed/oversized
 bool read_head(int fd, std::string & buf, size_t & head_end, size_t max_head) {
     char tmp[4096];
     while (true) {
@@ -203,7 +225,7 @@ bool read_exact(int fd, std::string & buf, size_t need) {
 }
 
 std::string header_value(const std::string & head_lower, const std::string & key) {
-    // head 已小写；键形如 "content-length: 123\r\n"
+    // head is lowercased; key shape is "content-length: 123\r\n"
     std::string pat = key + ":";
     size_t p = head_lower.find(pat);
     if (p == std::string::npos) return "";
@@ -213,10 +235,10 @@ std::string header_value(const std::string & head_lower, const std::string & key
     return head_lower.substr(p, e == std::string::npos ? std::string::npos : e - p);
 }
 
-// ---------- 连接处理 ----------
+// ---------- connection handling ----------
 
 void handle_connection(int fd, luxtts::Pipeline & pl, std::mutex & gen_lock) {
-    // 空闲超时 120s（Go 客户端 keep-alive 空闲连接）
+    // Idle timeout 120s (Go client keep-alive idle connections)
     timeval tv{120, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
@@ -224,9 +246,9 @@ void handle_connection(int fd, luxtts::Pipeline & pl, std::mutex & gen_lock) {
     while (true) {
         buf.clear();
         size_t head_end = 0;
-        if (!read_head(fd, buf, head_end, 64 * 1024)) break;  // 超时/关闭/超限
+        if (!read_head(fd, buf, head_end, 64 * 1024)) break;  // timeout/closed/oversized
 
-        // 解析请求行
+        // Request line
         size_t line_end = buf.find("\r\n");
         std::string line = (line_end == std::string::npos) ? buf : buf.substr(0, line_end);
         Request req;
@@ -242,18 +264,25 @@ void handle_connection(int fd, luxtts::Pipeline & pl, std::mutex & gen_lock) {
         std::string head_lower = head;
         for (auto & c : head_lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         req.content_length_str = header_value(head_lower, "content-length");
-        req.close = header_value(head_lower, "connection") == "close";
+        std::string conn = header_value(head_lower, "connection");
+        req.close = (conn == "close") || (req.version == "HTTP/1.0" && conn != "keep-alive");
         req.valid = true;
 
-        // 请求体
+        // Request body
         std::string body;
         if (!req.content_length_str.empty()) {
-            size_t need = size_t(std::stoul(req.content_length_str));
-            if (need > 16u * 1024 * 1024) {  // 16MB 上限
+            size_t need = 0;
+            try {
+                need = size_t(std::stoul(req.content_length_str));
+            } catch (const std::exception &) {
+                send_response(fd, 400, "Bad Request", "text/plain", "", false);
+                break;
+            }
+            if (need > 16u * 1024 * 1024) {  // 16MB cap
                 send_response(fd, 413, "Payload Too Large", "text/plain", "", false);
                 break;
             }
-            // 头后已有部分字节
+            // Some bytes may already follow the headers
             std::string rest = buf.substr(head_end + 4);
             if (rest.size() >= need) {
                 body = rest.substr(0, need);
@@ -265,7 +294,7 @@ void handle_connection(int fd, luxtts::Pipeline & pl, std::mutex & gen_lock) {
         }
 
         bool keep_alive = !req.close;
-        // ---- 路由 ----
+        // ---- routing ----
         size_t q = req.target.find('?');
         std::string path = (q == std::string::npos) ? req.target : req.target.substr(0, q);
         std::string query = (q == std::string::npos) ? "" : req.target.substr(q + 1);
@@ -321,8 +350,8 @@ std::string env_or(const char * name, const std::string & def) {
 int main() {
     std::signal(SIGPIPE, SIG_IGN);
     const int port = std::atoi(env_or("PORT", "9014").c_str());
-    const std::string models = env_or("MODELS_DIR", "/home/chengda/playground/luxtts.cpp/models");
-    const std::string espeak = env_or("ESPEAK_DATA", models + "/../third_party/piper-phonemize/espeak-ng-data");
+    const std::string models = env_or("MODELS_DIR", "models");
+    const std::string espeak = env_or("ESPEAK_DATA", "third_party/piper-phonemize/espeak-ng-data");
     const int threads = std::atoi(env_or("THREADS", "16").c_str());
 
     try {
@@ -349,7 +378,9 @@ int main() {
             std::thread(handle_connection, fd, std::ref(pl), std::ref(gen_lock)).detach();
         }
     } catch (const std::exception & e) {
-        std::fprintf(stderr, "[luxtts-server] 错误: %s\n", e.what());
+        std::fprintf(stderr, "[luxtts-server] error: %s\n", e.what());
+        std::fprintf(stderr, "(MODELS_DIR=%s ESPEAK_DATA=%s — set them explicitly or run from the repo root; see README)\n",
+                     models.c_str(), espeak.c_str());
         return 1;
     }
     return 0;

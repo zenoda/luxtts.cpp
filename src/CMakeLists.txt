@@ -7,29 +7,59 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# ORT C++ 库（third_party/onnxruntime-linux-x64-<ver>，官方 release tarball）
-set(ORT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/onnxruntime-linux-x64-1.32.0)
-# piper-phonemize（k2-fsa，espeak-ng 音素化——与 Python 黄金输出同源代码库）
-set(PIPER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/piper-phonemize)
+# Third-party build dependencies — populate with scripts/fetch_third_party.sh,
+# or point ORT_DIR / PIPER_DIR elsewhere via -D.
+#   ORT:   official ONNX Runtime C++ release (onnxruntime-linux-x64-<ver>)
+#   piper: piper-phonemize C API build (lib/ include/ espeak-ng-data/)
+set(ORT_VERSION "1.32.0" CACHE STRING "ONNX Runtime release version")
+set(ORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/onnxruntime-linux-x64-${ORT_VERSION}"
+    CACHE PATH "ONNX Runtime C++ directory (unpacked official release)")
+set(PIPER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/piper-phonemize"
+    CACHE PATH "piper-phonemize directory (lib/ include/ espeak-ng-data/)")
+if(NOT EXISTS "${ORT_DIR}/lib/libonnxruntime.so")
+    message(FATAL_ERROR
+        "ONNX Runtime not found at ${ORT_DIR}.\n"
+        "Run scripts/fetch_third_party.sh first, or configure -DORT_DIR=<path>.")
+endif()
+if(NOT EXISTS "${PIPER_DIR}/lib/libpiper_phonemize_core.so")
+    message(FATAL_ERROR
+        "piper-phonemize not found at ${PIPER_DIR}.\n"
+        "Run scripts/fetch_third_party.sh first, or configure -DPIPER_DIR=<path>.")
+endif()
 
-# 核心库：流水线 + 前端（中文/英文）
+# Core library: pipeline + frontend (Chinese/English)
 add_library(luxtts_core STATIC pipeline.cpp frontend.cpp english.cpp)
 target_include_directories(luxtts_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(luxtts_core PRIVATE ${ORT_DIR}/include)
 
-# CLI：联调/试听
+# CLI: synthesis + frontend parity/debug modes
 add_executable(luxtts-cli main.cpp)
 target_link_libraries(luxtts-cli PRIVATE luxtts_core onnxruntime piper_phonemize_core)
 target_link_directories(luxtts-cli PRIVATE ${ORT_DIR}/lib ${PIPER_DIR}/lib)
+# In-tree runs resolve libs from third_party/; installed binaries use bin/../lib.
 set_target_properties(luxtts-cli PROPERTIES
     BUILD_RPATH "${ORT_DIR}/lib;${PIPER_DIR}/lib"
-    INSTALL_RPATH "${ORT_DIR}/lib;${PIPER_DIR}/lib")
+    INSTALL_RPATH "$ORIGIN/../lib")
 
-# HTTP 服务：协议对齐 luxtts_server.py（极简 HTTP/1.1，无外部依赖）
+# HTTP server: protocol-compatible with the reference LuxTTS Python service
 add_executable(luxtts-server server.cpp)
 target_link_libraries(luxtts-server PRIVATE luxtts_core onnxruntime piper_phonemize_core pthread)
 target_link_directories(luxtts-server PRIVATE ${ORT_DIR}/lib ${PIPER_DIR}/lib)
-# 自包含部署：$ORIGIN/../lib 优先（bin/ 与 lib/ 同级布局）；构建树本地测试用 LD_LIBRARY_PATH
+# Self-contained deployment: $ORIGIN/../lib takes precedence (bin/ and lib/ side
+# by side); in-tree runs additionally resolve from third_party/.
 set_target_properties(luxtts-server PROPERTIES
-    INSTALL_RPATH "$ORIGIN/../lib"
-    BUILD_WITH_INSTALL_RPATH ON)
+    BUILD_RPATH "${ORT_DIR}/lib;${PIPER_DIR}/lib;$ORIGIN/../lib"
+    INSTALL_RPATH "$ORIGIN/../lib")
+
+# Install layout: <prefix>/bin/{luxtts-cli,luxtts-server} + <prefix>/lib/*.so
+install(TARGETS luxtts-cli luxtts-server RUNTIME DESTINATION bin)
+install(CODE "
+    file(INSTALL ${ORT_DIR}/lib/libonnxruntime.so.${ORT_VERSION}
+         DESTINATION ${CMAKE_INSTALL_PREFIX}/lib)
+    file(CREATE_LINK libonnxruntime.so.${ORT_VERSION}
+         ${CMAKE_INSTALL_PREFIX}/lib/libonnxruntime.so.1 SYMBOLIC)
+    file(CREATE_LINK libonnxruntime.so.1
+         ${CMAKE_INSTALL_PREFIX}/lib/libonnxruntime.so SYMBOLIC)
+    file(INSTALL ${PIPER_DIR}/lib/libpiper_phonemize_core.so
+         DESTINATION ${CMAKE_INSTALL_PREFIX}/lib)
+")

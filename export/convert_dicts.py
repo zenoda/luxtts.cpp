@@ -1,78 +1,103 @@
 #!/usr/bin/env python3
-"""Phase D-1：前端词典转储 + 黄金语料（构建期 Python；运行期 C++ 加载转储数据）。
+"""Dump the frontend dictionaries + golden corpus (build-time Python; the C++
+runtime loads the dumped data — models/frontend/).
 
-转储内容（models/frontend/）：
-  phrases.tsv   短语 → 逐字首读音（TONE3，空格分隔）——整段短语匹配用
-  singles.tsv   单字 → 首读音（TONE3）——逐字回退用
-  syllables.tsv TONE3 音节 → separate_pinyin 结果 token（逗号分隔）——预计算声母/韵母拆分
-  tokens.txt    token 词表副本（359 项）
-  corpus.jsonl  黄金语料：{text, jieba_segs, token_strings, token_ids}——C++ parity 对照
+Outputs:
+  phrases.tsv    phrase -> per-char first readings (TONE3, space separated) — whole-phrase matching
+  singles.tsv    char -> first reading (TONE3) — per-char fallback
+  syllables.tsv  TONE3 syllable -> separate_pinyin tokens (comma separated) — precomputed initial/final split
+  tokens.txt     copy of the token vocabulary (359 entries)
+  jieba_words.txt  jieba dictionary words (segmentation coverage)
+  corpus.jsonl   golden corpus {text, jieba_segs, token_strings, token_ids} — C++ parity baseline
 
-语义依据（实测确认）：
-  - lazy_pinyin(segs, TONE3, tone_sandhi=True, neutral_tone_with_five=True)：逐段转换，
-    段内变调（_third_tone 三连音/_bu/_yi），段间不变调；每字取首读音。
-  - 词典已烘焙 一/不 的语境变调（一起=yìqǐ、不是=búshì）；POLYPHONE_FIXES 在 load 后生效
-    （查查→chá chá），转储的是修正后词典。
-  - tokenize_ZH：合法 TONE3（字母+1-5）→ seperate_pinyin（声母+0 / 韵母带调）；非法 → 原样透传。
+Semantics (verified empirically):
+  - lazy_pinyin(segs, TONE3, tone_sandhi=True, neutral_tone_with_five=True):
+    per-segment conversion; tone sandhi within a segment (_third_tone / _bu /
+    _yi), none across segments; first reading taken per char.
+  - The dictionaries already bake in contextual sandhi for 一/不 (一起=yìqǐ,
+    不是=búshì); POLYPHONE_FIXES (polophone_fixes.json) is applied on top —
+    the dump reflects the fixed dictionaries.
+  - tokenize_ZH: valid TONE3 (letters + 1-5) -> separate_pinyin (initial+0 /
+    toned final); invalid -> pass through verbatim.
+
+Usage:
+  python3 export/convert_dicts.py [--luxtts-src PATH] [--model-dir PATH] [--out DIR]
 """
+import argparse
 import json
 import os
 import re
+import shutil
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "/home/chengda/LuxTTS")
+REPO = Path(__file__).resolve().parent.parent
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--luxtts-src", default=os.environ.get("LUXTTS_SRC", str(REPO.parent / "LuxTTS")),
+                    help="path to a LuxTTS clone (github.com/ysharma3501/LuxTTS)")
+parser.add_argument("--model-dir", default=os.environ.get("LUXTTS_MODEL_DIR", str(REPO / "models" / "luxtts")),
+                    help="LuxTTS checkpoint dir (must contain tokens.txt)")
+parser.add_argument("--out", default=str(REPO / "models" / "frontend"),
+                    help="output directory (default models/frontend)")
+args = parser.parse_args()
+
+sys.path.insert(0, args.luxtts_src)
 import torch.jit as _jit
 
+# torch >= 2.16 moved torch.jit.script/trace internals; LuxTTS imports still expect them
 if not hasattr(_jit, "script"):
     _jit.script = _jit._script.script
 if not hasattr(_jit, "trace"):
     _jit.trace = _jit._trace.trace
 
+import jieba
 import pypinyin
-from pypinyin import lazy_pinyin, Style, load_phrases_dict
+from pypinyin import Style, lazy_pinyin, load_phrases_dict
 from pypinyin.contrib.tone_convert import to_finals_tone3, to_initials
 
-OUT_DIR = "/home/chengda/playground/luxtts.cpp/models/frontend"
-os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = Path(args.out)
+OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-# --- 生产 POLYPHONE_FIXES（与 ~/mate-services/luxtts_server.py 同步；漂移守卫见下） ---
-# 格式：声调符号拼音（与 phrases_dict.json 一致）——[["cha", 2], ...] 旧格式实产无声调 cha（轻声），已修
-POLYPHONE_FIXES = {"查查": [["chá"], ["chá"]]}
-srv = open("/home/chengda/mate-services/luxtts_server.py", encoding="utf-8").read()
-if "查查" not in srv:
-    raise SystemExit("生产 POLYPHONE_FIXES 漂移——请同步 dump 脚本")
+# --- polyphone fixes (polophone_fixes.json): applied to the pypinyin phrase
+# dictionary before dumping — the dumped data reproduces production behavior ---
+fixes_path = Path(__file__).resolve().parent / "polophone_fixes.json"
+POLYPHONE_FIXES = {k: v for k, v in json.loads(fixes_path.read_text(encoding="utf-8")).items()
+                   if not k.startswith("_")}
 load_phrases_dict(POLYPHONE_FIXES)
 
-# --- 词典转储 ---
-# 短语词典：pypinyin phrases_dict（dict 形式 {phrase: [[c1读], [c2读], ...]}）
+
+# --- dictionary dump ---
+# phrase dictionary: pypinyin phrases_dict ({phrase: [[c1 reading], [c2 reading], ...]})
 from pypinyin import phrases_dict as _pd_mod
 
 phrase_src = _pd_mod.phrases_dict
-single_src = None
 from pypinyin import pinyin_dict as _pymod
 
 single_src = _pymod.pinyin_dict
 
+
 def to_tone3_seq(s: str) -> list:
-    """整串逐字首读音 TONE3（lazy_pinyin 语义，neutral→5）。"""
+    """Per-char first readings of the whole string in TONE3 (lazy_pinyin semantics, neutral -> 5)."""
     return lazy_pinyin(s, style=Style.TONE3, neutral_tone_with_five=True)
 
-# 短语：phrase → 逐字首读音（TONE3）
-with open(f"{OUT_DIR}/phrases.tsv", "w", encoding="utf-8") as f:
+
+# phrases: phrase -> per-char first readings (TONE3)
+with open(OUT_DIR / "phrases.tsv", "w", encoding="utf-8") as f:
     n = 0
     for phrase in phrase_src:
         try:
             seq = to_tone3_seq(phrase)
         except Exception:
             continue
-        if len(seq) != len(phrase):  # 非常规条目（非纯汉字等）跳过——C++ 侧走透传
+        if len(seq) != len(phrase):  # skip irregular entries (non-pure-Han etc.) — C++ passes them through
             continue
         f.write(f"{phrase}\t{' '.join(seq)}\n")
         n += 1
     print(f"phrases: {n}")
 
-# 单字：char → 首读音（TONE3）——pinyin_dict 键为 Unicode 码点（int），值为逗号分隔带调读音
-with open(f"{OUT_DIR}/singles.tsv", "w", encoding="utf-8") as f:
+# singles: char -> first reading (TONE3) — pinyin_dict keys are Unicode code points (int)
+with open(OUT_DIR / "singles.tsv", "w", encoding="utf-8") as f:
     n = 0
     for code in single_src:
         ch = chr(code)
@@ -86,16 +111,16 @@ with open(f"{OUT_DIR}/singles.tsv", "w", encoding="utf-8") as f:
         n += 1
     print(f"singles: {n}")
 
-# 音节 → token 预计算（seperate_pinyin 语义：声母+0 / 韵母带调，neutral_5）
+# syllable -> token precompute (separate_pinyin semantics: initial+0 / toned final, neutral_5)
 syllables = set()
 for fn in ("phrases.tsv", "singles.tsv"):
-    for line in open(f"{OUT_DIR}/{fn}", encoding="utf-8"):
+    for line in open(OUT_DIR / fn, encoding="utf-8"):
         parts = line.rstrip("\n").split("\t")
         if len(parts) == 2:
             syllables.update(parts[1].split())
 
 valid = re.compile(r"^[a-zü]+[1-5]$")
-with open(f"{OUT_DIR}/syllables.tsv", "w", encoding="utf-8") as f:
+with open(OUT_DIR / "syllables.tsv", "w", encoding="utf-8") as f:
     for syl in sorted(syllables):
         toks = []
         if valid.match(syl):
@@ -108,22 +133,17 @@ with open(f"{OUT_DIR}/syllables.tsv", "w", encoding="utf-8") as f:
         f.write(f"{syl}\t{','.join(toks)}\n")
     print(f"syllables: {len(syllables)}")
 
-# tokens.txt 副本
-import shutil
+# tokens.txt copy
+shutil.copy(Path(args.model_dir) / "tokens.txt", OUT_DIR / "tokens.txt")
 
-shutil.copy("/home/chengda/luxtts-models/tokens.txt", f"{OUT_DIR}/tokens.txt")
-
-# --- jieba 词典（分词用——349k 词，覆盖 pypinyin 短语词典缺失常用组合） ---
-import jieba
-import os
-
+# --- jieba dictionary (segmentation coverage — 349k words, fills gaps in the pypinyin phrase dict) ---
 jieba_dict = os.path.join(os.path.dirname(jieba.__file__), "dict.txt")
 n = 0
-with open(f"{OUT_DIR}/jieba_words.txt", "w", encoding="utf-8") as fw, \
+with open(OUT_DIR / "jieba_words.txt", "w", encoding="utf-8") as fw, \
      open(jieba_dict, encoding="utf-8") as fr:
     for line in fr:
         fields = line.split(" ")
-        # 格式：word freq tag（word 可含空格——去掉末尾 freq+tag 两字段）
+        # format: word freq tag (word may contain spaces — drop the trailing freq+tag fields)
         if len(fields) >= 3 and fields[-2].isdigit() and fields[-1].isalpha():
             word = " ".join(fields[:-2])
         elif len(fields) >= 2:
@@ -135,13 +155,10 @@ with open(f"{OUT_DIR}/jieba_words.txt", "w", encoding="utf-8") as fw, \
             n += 1
 print(f"jieba words: {n}")
 
-# --- 黄金语料 ---
-import jieba
+# --- golden corpus ---
 from zipvoice.tokenizer.tokenizer import EmiliaTokenizer
 
-tok = EmiliaTokenizer(token_file="/home/chengda/luxtts-models/tokens.txt")
-tok2id = tok.token2id
-id2tok = {v: k for k, v in tok2id.items()}
+tok = EmiliaTokenizer(token_file=str(Path(args.model_dir) / "tokens.txt"))
 
 CORPUS = [
     "好的，我马上为您处理。",
@@ -166,7 +183,7 @@ CORPUS = [
     "银行年利率2.75%，存1万元一年利息275元。",
 ]
 
-with open(f"{OUT_DIR}/corpus.jsonl", "w", encoding="utf-8") as f:
+with open(OUT_DIR / "corpus.jsonl", "w", encoding="utf-8") as f:
     for text in CORPUS:
         segs = list(jieba.cut(text))
         token_strings = tok.texts_to_tokens([text])[0]
@@ -177,5 +194,5 @@ with open(f"{OUT_DIR}/corpus.jsonl", "w", encoding="utf-8") as f:
             "token_strings": token_strings,
             "token_ids": token_ids,
         }, ensure_ascii=False) + "\n")
-print(f"corpus: {len(CORPUS)} 句")
+print(f"corpus: {len(CORPUS)} sentences")
 print(f"dumped to {OUT_DIR}")

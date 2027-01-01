@@ -1,0 +1,4 @@
+{
+  "_comment": "Polyphone fixes applied to the pypinyin phrase dictionary before dumping (export/convert_dicts.py). Format matches pypinyin load_phrases_dict: phrase -> per-character toned readings. The default pypinyin dictionary misreads 查查 as zhā zhā; LuxTTS production overrides it (this file reproduces the production fix, which the dumped dictionaries bake in).",
+  "查查": [["chá"], ["chá"]]
+}

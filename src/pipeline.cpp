@@ -1,4 +1,5 @@
-// luxtts.cpp 流水线实现——语义与 parity 记录见 pipeline.h / REPORT.md。
+// luxtts.cpp pipeline implementation — semantics and parity notes in
+// pipeline.h / docs/ARCHITECTURE.md.
 
 #include "pipeline.h"
 
@@ -24,16 +25,16 @@ struct PromptData {
     int L = 0, mels = 0;
     float rms = 0.f;
     std::vector<int32_t> tokens;
-    std::vector<float> features;  // [L, mels] 行主序，×0.1 已含
+    std::vector<float> features;  // [L, mels] row-major, x0.1 already applied
 };
 
 PromptData load_prompt(const std::string & path) {
     std::ifstream f(path, std::ios::binary);
-    if (!f) throw std::runtime_error("无法打开 " + path);
+    if (!f) throw std::runtime_error("cannot open " + path);
     char magic[12] = {};
     constexpr size_t magic_len = 11;  // "MATEPROMPT1"
     f.read(magic, magic_len);
-    if (std::memcmp(magic, "MATEPROMPT1", magic_len) != 0) throw std::runtime_error("prompt.bin magic 不符");
+    if (std::memcmp(magic, "MATEPROMPT1", magic_len) != 0) throw std::runtime_error("prompt.bin: bad magic");
     PromptData p;
     f.read(reinterpret_cast<char *>(&p.L), 4);
     f.read(reinterpret_cast<char *>(&p.mels), 4);
@@ -55,7 +56,8 @@ Ort::Value make_tensor(const std::vector<int64_t> & shape, const std::vector<T> 
                                        shape.data(), shape.size());
 }
 
-// ISTFT：re/im 布局 [nbins, T]（re[k*T + t]）；周期 hann、窗包络归一、center=True 两端裁剪
+// ISTFT: re/im layout [nbins, T] (re[k*T + t]); periodic Hann window,
+// window-envelope normalization, center=True two-sided crop
 std::vector<float> istft(const float * re, const float * im, int nbins, int T,
                          int n_fft = 1024, int hop = 256) {
     std::vector<float> window(n_fft);
@@ -69,7 +71,7 @@ std::vector<float> istft(const float * re, const float * im, int nbins, int T,
     for (int t = 0; t < T; ++t) {
         for (int k = 0; k < nbins; ++k) Y[k] = {re[size_t(k) * T + t], im[size_t(k) * T + t]};
         for (int k = 1; k < n_fft / 2; ++k) Y[n_fft - k] = std::conj(Y[k]);
-        // 迭代 radix-2 逆 FFT（含 1/n 归一 = irfft 语义）
+        // iterative radix-2 inverse FFT (with 1/n normalization = irfft semantics)
         {
             auto & a = Y;
             const size_t n = a.size();
@@ -131,9 +133,11 @@ void Pipeline::load(const std::string & models_dir, const std::string & espeak_d
     impl_->text_enc = std::make_shared<Ort::Session>(impl_->env, (models_dir + "/text_encoder_prod.onnx").c_str(), opts);
     impl_->fm_dec = std::make_shared<Ort::Session>(impl_->env, (models_dir + "/fm_decoder.onnx").c_str(), opts);
     impl_->voc = std::make_shared<Ort::Session>(impl_->env, (models_dir + "/vocoder_front.onnx").c_str(), opts);
-    // feat_dim 交叉校验（fm_decoder 特征维 = mels = 100，config.json feat_dim:100）
+    // feat_dim cross-check (fm_decoder feature dim = mels = 100, config.json feat_dim:100)
     impl_->prompt = load_prompt(models_dir + "/prompt.bin");
-    if (impl_->prompt.mels != 100) throw std::runtime_error("prompt mels != 100——模型换代？");
+    if (impl_->prompt.mels != 100) throw std::runtime_error("prompt.bin: expected 100 mel bins, got " +
+                                                            std::to_string(impl_->prompt.mels) +
+                                                            " — model incompatible?");
     impl_->feat_dim = 100;
 }
 
@@ -148,9 +152,10 @@ std::vector<float> Pipeline::synthesize_tokens(const std::vector<int64_t> & toke
     auto & im = *impl_;
     auto t0 = std::chrono::steady_clock::now();
 
-    // --- text encoder（text_encoder_prod：生产公式版；prompt_features_len 秩 [1]）---
+    // --- text encoder (text_encoder_prod: production duration formula;
+    //     prompt_features_len rank [1]) ---
     std::vector<int64_t> pf_len = {im.prompt.L};
-    std::vector<float> speed_v = {1.3f};  // speed 1.0×1.3（generate_cpu 语义）
+    std::vector<float> speed_v = {1.3f};  // speed 1.0 x 1.3 (generate_cpu semantics)
     std::vector<int64_t> pt(im.prompt.tokens.size());
     for (size_t i = 0; i < pt.size(); ++i) pt[i] = im.prompt.tokens[i];
     std::vector<int64_t> empty;
@@ -168,9 +173,11 @@ std::vector<float> Pipeline::synthesize_tokens(const std::vector<int64_t> & toke
     const float * tcp = text_out[0].GetTensorMutableData<float>();
     std::vector<float> text_condition(tcp, tcp + size_t(T_cond) * cond_dim);
 
-    // --- 采样准备 ---
+    // --- sampling setup ---
     const int feat_dim = im.feat_dim;
-    std::mt19937 rng(42);  // 生产无 seed（每次随机 take）；CLI/服务默认 42 供复现——分布等价即目标
+    std::mt19937 rng(42);  // production runs unseeded (independent random take per
+                           // request); CLI/server default 42 for reproducibility —
+                           // distribution equivalence is the goal, not bit-exactness
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<float> x(size_t(T_cond) * feat_dim);
     for (auto & v : x) v = nd(rng);
@@ -188,7 +195,7 @@ std::vector<float> Pipeline::synthesize_tokens(const std::vector<int64_t> & toke
     }
     std::vector<float> guidance_v = {guidance};
 
-    // --- 锚点采样循环 ---
+    // --- anchor-based sampling loop ---
     const char * fm_in[] = {"t", "x", "text_condition", "speech_condition", "guidance_scale"};
     const char * fm_out[] = {"v"};
     const std::vector<int64_t> shape_x{1, T_cond, feat_dim};
@@ -218,14 +225,14 @@ std::vector<float> Pipeline::synthesize_tokens(const std::vector<int64_t> & toke
         }
     }
 
-    // --- 裁剪 prompt 段 → permute → /0.1 ---
+    // --- crop prompt region -> permute -> /0.1 ---
     const int64_t T_out = T_cond - im.prompt.L;
     std::vector<float> mel(size_t(im.prompt.mels) * size_t(T_out));
     for (int64_t t = 0; t < T_out; ++t)
         for (int f = 0; f < im.prompt.mels; ++f)
             mel[size_t(f) * T_out + size_t(t)] = x[(size_t(im.prompt.L) + size_t(t)) * feat_dim + f] / 0.1f;
 
-    // --- 声码器 ---
+    // --- vocoder ---
     Ort::Value v_mel = make_tensor(std::vector<int64_t>{1, im.prompt.mels, T_out}, mel);
     const char * voc_in[] = {"mel"};
     const char * voc_out[] = {"re", "im"};
@@ -234,7 +241,7 @@ std::vector<float> Pipeline::synthesize_tokens(const std::vector<int64_t> & toke
     const float * imr = vocres[1].GetTensorMutableData<float>();
     auto pcm = istft(re, imr, 1024 / 2 + 1, int(T_out));
 
-    // --- clamp + 音量匹配（generate_cpu 语义） ---
+    // --- clamp + volume matching (generate_cpu semantics) ---
     for (auto & s : pcm) s = std::max(-1.f, std::min(1.f, s));
     if (im.prompt.rms < 0.1f) {
         const float scale = im.prompt.rms / 0.1f;

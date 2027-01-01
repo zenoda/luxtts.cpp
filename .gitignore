@@ -1,5 +1,7 @@
 build/
+__pycache__/
 *.wav
 *.onnx
 models/
 third_party/
+!demo/*.wav

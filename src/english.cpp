@@ -1,4 +1,5 @@
-// luxtts.cpp 英文前端实现——语义与探针实证见 english.h。
+// luxtts.cpp English frontend implementation — semantics and empirical
+// probes documented in english.h.
 
 #include "english.h"
 
@@ -9,7 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-// piper_phonemize C API（k2-fsa/piper-phonemize，c-api.h 子集声明）
+// piper_phonemize C API (csukuangfj/piper-phonemize; subset declaration of c-api.h)
 extern "C" {
 struct PiperPhonemizeResult;
 int32_t PiperPhonemizeInitialize(const char * data_dir);
@@ -31,7 +32,7 @@ const char * kOnes[20] = {"zero", "one", "two", "three", "four", "five", "six", 
 const char * kTens[10] = {"", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
                           "eighty", "ninety"};
 
-// <100：twenty-one 连字符
+// <100: twenty-one hyphenation
 std::string under_100(long long g) {
     if (g < 20) return kOnes[g];
     std::string w = kTens[g / 10];
@@ -39,10 +40,10 @@ std::string under_100(long long g) {
     return w;
 }
 
-// 三位数组内词（group_words 用）
+// intra-group words below 100 (used by group_words)
 std::string group_words_lt100(long long g) { return under_100(g); }
 
-// 1-999 组词："nine hundred and ninety-eight"（andword 插入 hundred 与余数间）
+// 1-999 group wording: "nine hundred and ninety-eight" (andword inserted between hundred and remainder)
 std::string group_words(long long g, const std::string & andword) {
     if (g >= 100) {
         std::string w = std::string(kOnes[g / 100]) + " hundred";
@@ -68,7 +69,8 @@ std::string number_to_words(long long n, const std::string & andword, const std:
                             int group) {
     if (n == 0) return "zero";
     if (group == 2) {
-        // 年份模式：右起两位一组，", " 连接；组内前导零 → zero（"oh five"）
+        // year mode: two-digit groups from the right, joined with ", ";
+        // leading zero group -> zero ("oh five")
         std::vector<long long> groups;
         long long v = n;
         while (v > 0) {
@@ -90,8 +92,8 @@ std::string number_to_words(long long n, const std::string & andword, const std:
         }
         return out;
     }
-    // 默认尺度模式：billion/million/thousand + 个位组；
-    // 连接规则实证：余数组 ≥100 → ", "；<100 → " "；余数为 0 → 无
+    // default scale mode: billion/million/thousand + units group;
+    // joining rule verified empirically: remainder group >=100 -> ", "; <100 -> " "; remainder 0 -> none
     static const struct { long long v; const char * name; } kScales[] = {
         {1000000000LL, "billion"}, {1000000LL, "million"}, {1000LL, "thousand"}};
     std::string out;
@@ -109,7 +111,7 @@ std::string number_to_words(long long n, const std::string & andword, const std:
 }
 
 std::string ordinal(const std::string & words) {
-    // 末词变序数（复合词只变最后一个：twenty-one → twenty-first）
+    // last word becomes ordinal (compound words change only the last: twenty-one -> twenty-first)
     static const std::unordered_map<std::string, std::string> kIrregular = {
         {"one", "first"}, {"two", "second"}, {"three", "third"}, {"five", "fifth"},
         {"eight", "eighth"}, {"nine", "ninth"}, {"twelve", "twelfth"},
@@ -118,12 +120,12 @@ std::string ordinal(const std::string & words) {
         auto it = kIrregular.find(w);
         if (it != kIrregular.end()) return it->second;
         if (!w.empty() && w.back() == 'y') {
-            return w.substr(0, w.size() - 1) + "ieth";  // twenty → twentieth
+            return w.substr(0, w.size() - 1) + "ieth";  // twenty -> twentieth
         }
         if (!w.empty() && w.back() == 'e' && (w == "nine" || w == "eight")) return w + "th";
         return w + "th";
     };
-    // 找末词（空格或连字符分隔）
+    // find the last word (space- or hyphen-separated)
     size_t cut = words.find_last_of(" -");
     if (cut == std::string::npos) return ord1(words);
     return words.substr(0, cut + 1) + ord1(words.substr(cut + 1));
@@ -133,7 +135,7 @@ std::string ordinal(const std::string & words) {
 
 namespace {
 
-// 缩写表（expand_abbreviations：大小写不敏感整词替换，替换词小写）
+// abbreviation table (expand_abbreviations: case-insensitive whole-word replacement, replacement lowercased)
 const std::pair<const char *, const char *> kAbbrev[] = {
     {"mrs", "misess"}, {"mr", "mister"}, {"dr", "doctor"}, {"st", "saint"},
     {"co", "company"}, {"jr", "junior"}, {"maj", "major"}, {"gen", "general"},
@@ -165,7 +167,7 @@ std::string expand_abbreviations(const std::string & text) {
             for (const auto & kv : kAbbrev) {
                 if (lw == kv.first) { repl = kv.second; break; }
             }
-            // 整词边界检查（\b 语义）：前后非词字符
+            // whole-word boundary check (\b semantics): non-word chars on both sides
             bool boundary = (i == 0 || !is_word_char(text[i - 1])) &&
                             (j >= text.size() || !is_word_char(text[j]));
             if (repl && boundary) {
@@ -184,9 +186,9 @@ std::string expand_abbreviations(const std::string & text) {
 
 std::string to_str(long long n) { return std::to_string(n); }
 
-// _expand_dollars：$X[.Y] → " X dollar(s)[, Y cent(s)] "
+// _expand_dollars: $X[.Y] -> " X dollar(s)[, Y cent(s)] "
 std::string expand_dollars(const std::string & match) {
-    // match 含 '$'；取数字部分
+    // match includes '$'; take the numeric part
     std::string body = match.substr(1);
     std::vector<std::string> parts;
     size_t start = 0;
@@ -216,7 +218,7 @@ std::string fraction_to_words(long long num, long long den) {
     return " " + number_to_words(num) + " " + ordinal(number_to_words(den)) + " ";
 }
 
-// _expand_number（年份特例 + number_to_words）
+// _expand_number (year special cases + number_to_words)
 std::string expand_number(const std::string & digits) {
     long long num = std::stoll(digits);
     std::string out;
@@ -251,7 +253,8 @@ std::string expand_number(const std::string & digits) {
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
-// 通用扫描替换：apply(text, matcher) —— matcher 在 pos 处尝试匹配，成功返回 (end, replacement)
+// generic scan-and-replace: apply(text, matcher) — matcher tries to match at
+// pos; on success fills (end, replacement)
 template <typename F>
 std::string scan_replace(const std::string & text, F matcher) {
     std::string out;
@@ -275,12 +278,12 @@ std::string scan_replace(const std::string & text, F matcher) {
 std::string normalize(const std::string & text) {
     std::string t = expand_abbreviations(text);
 
-    // a. comma_number：[0-9][0-9,]+[0-9] → 去逗号
+    // a. comma_number: [0-9][0-9,]+[0-9] -> strip commas
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (!is_digit(s[i])) return false;
         size_t j = i;
         while (j < s.size() && (is_digit(s[j]) || s[j] == ',')) ++j;
-        // 需形如 数字...逗号...数字（含至少一个逗号且尾为数字）
+        // must look like digits...comma...digits (at least one comma, ends with a digit)
         if (j - i >= 3 && s[j - 1] != ',' ) {
             std::string run = s.substr(i, j - i);
             if (run.find(',') != std::string::npos && s[j - 1] != ',') {
@@ -294,7 +297,7 @@ std::string normalize(const std::string & text) {
         return false;
     });
 
-    // b. pounds：£([0-9,]*[0-9]+) → "\1 pounds"
+    // b. pounds: £([0-9,]*[0-9]+) -> "\1 pounds"
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (s.compare(i, 2, "\xc2\xa3") != 0) return false;  // £
         size_t j = i + 2;
@@ -310,7 +313,7 @@ std::string normalize(const std::string & text) {
         return true;
     });
 
-    // c. dollars：$([0-9.,]*[0-9]+) → expand_dollars
+    // c. dollars: $([0-9.,]*[0-9]+) -> expand_dollars
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (s[i] != '$') return false;
         size_t j = i + 1;
@@ -325,7 +328,7 @@ std::string normalize(const std::string & text) {
         return true;
     });
 
-    // d. fraction：([0-9]+)/([0-9]+) → fraction_to_words
+    // d. fraction: ([0-9]+)/([0-9]+) -> fraction_to_words
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (!is_digit(s[i])) return false;
         size_t j = i;
@@ -342,7 +345,7 @@ std::string normalize(const std::string & text) {
         return true;
     });
 
-    // e. decimal：([0-9]+\.[0-9]+) → "." 换 " point "
+    // e. decimal: ([0-9]+\.[0-9]+) -> replace "." with " point "
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (!is_digit(s[i])) return false;
         size_t j = i;
@@ -357,7 +360,7 @@ std::string normalize(const std::string & text) {
         return true;
     });
 
-    // f. percent：([0-9.,]*[0-9]+%) → "%" 换 " percent "
+    // f. percent: ([0-9.,]*[0-9]+%) -> replace "%" with " percent "
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (!is_digit(s[i]) && s[i] != '.') return false;
         size_t j = i;
@@ -374,7 +377,7 @@ std::string normalize(const std::string & text) {
         return true;
     });
 
-    // g. ordinal：[0-9]+(st|nd|rd|th) → number_to_words + ordinal
+    // g. ordinal: [0-9]+(st|nd|rd|th) -> number_to_words + ordinal
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (!is_digit(s[i])) return false;
         size_t j = i;
@@ -388,7 +391,7 @@ std::string normalize(const std::string & text) {
         return true;
     });
 
-    // h. number：[0-9]+ → expand_number
+    // h. number: [0-9]+ -> expand_number
     t = scan_replace(t, [](const std::string & s, size_t i, size_t & end, std::string & repl) {
         if (!is_digit(s[i])) return false;
         size_t j = i;
@@ -426,7 +429,7 @@ std::vector<std::vector<std::string>> phonemize_espeak(const std::string & text,
         std::vector<std::string> sentence;
         for (int32_t i = 0; i < n_ph; ++i) {
             uint32_t cp = static_cast<uint32_t>(ph[i]);
-            // 码点 → UTF-8（与 utf8_encode 同逻辑）
+            // code point -> UTF-8 (same logic as utf8_encode)
             std::string u;
             if (cp < 0x80) u += static_cast<char>(cp);
             else if (cp < 0x800) {

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  build-and-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # third_party/ is not committed: fetch ORT release + build piper-phonemize
+      - name: Fetch third-party dependencies
+        run: ./scripts/fetch_third_party.sh
+
+      - name: Build
+        run: |
+          cmake -S src -B src/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build src/build -j
+
+      # Frontend parity tests that need no model assets (strict, exit on mismatch)
+      - name: Install Python test dependencies
+        run: pip install cn2an inflect
+
+      - name: Clone LuxTTS reference (normalizer source)
+        run: git clone --depth 1 https://github.com/ysharma3501/LuxTTS "$RUNNER_TEMP/LuxTTS"
+
+      - name: cn2an parity
+        run: python3 tests/cn2an_parity.py
+
+      - name: English normalizer fuzz parity
+        run: python3 tests/en_fuzz.py
+        env:
+          LUXTTS_SRC: ${{ runner.temp }}/LuxTTS

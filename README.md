@@ -1,77 +1,138 @@
 # luxtts.cpp
 
+**English | [简体中文](README.zh-CN.md)**
+
 A C++ reimplementation of [LuxTTS](https://huggingface.co/YatharthS/LuxTTS) text-to-speech — **zero Python/PyTorch runtime dependency**.
 
-[LuxTTS](https://github.com/ysharma3501/LuxTTS) is a lightweight ZipVoice-based TTS (4-step distilled flow matching + Vocos/linacodec vocoder, Apache 2.0). `luxtts.cpp` ports the full production pipeline to native C++ with ONNX Runtime: same voice, same semantics, no Python at runtime.
+[![CI](https://github.com/zenoda/luxtts.cpp/actions/workflows/ci.yml/badge.svg)](https://github.com/zenoda/luxtts.cpp/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
+[LuxTTS](https://github.com/ysharma3501/LuxTTS) is a lightweight ZipVoice-based TTS (4-step distilled flow matching + Vocos vocoder, Apache 2.0). `luxtts.cpp` ports the full production pipeline to native C++ with ONNX Runtime: same voice, same semantics, no Python at runtime.
+
+## Demo
+
+Synthesized on CPU with the zero-shot reference voice; 24 kHz mono. Click to play/download:
+
+| Language | Sample | Text |
+|---|---|---|
+| 中文 | [demo/zh.wav](demo/zh.wav) | 现在是2027年1月1日中午12点30分，欢迎使用纯C++实现的文本转语音引擎。 |
+| English | [demo/en.wav](demo/en.wav) | Hello! This is luxtts.cpp. The engine runs on a plain CPU in 2027 without any Python dependency. |
 
 ## Features
 
 - Zero-shot voice cloning from a few seconds of reference audio (+ fixed transcript)
 - Chinese and English (espeak-ng frontend for English)
-- 24 kHz mono output; streaming HTTP service
-- CPU-only — no GPU needed (RTF ≈ 0.3 on a 16-thread server CPU)
-- Wire-compatible with the reference LuxTTS Python service (drop-in replacement)
+- 24 kHz mono output; HTTP service wire-compatible with the reference LuxTTS Python service (drop-in replacement)
+- CPU-only — no GPU needed (RTF ≈ 0.3 on a 16-thread server CPU; ≈ 2–3 on an old laptop — fine for offline/batch use)
+- Verified against the reference implementation: frontend token parity, normalizer fuzz parity, waveform correlation 1.0 vs the torch pipeline (same seed), ASR loopback correctness
 
-## Pipeline
+## How it works
 
 ```
 text
   → frontend: cn2an number normalization, dictionary segmentation + tone sandhi,
     pypinyin syllable→initial/final tokens; English: EnglishTextNormalizer + espeak-ng
-  → text_encoder: duration-prediction formula + per-frame token-embedding gather
+  → text_encoder_prod.onnx: production duration formula + per-frame token-embedding gather
   → anchor-based flow-matching sampler (4 steps, CFG guidance embedding in fm_decoder)
-  → vocoder (24 kHz direct path) + C++ ISTFT
+  → vocoder_front.onnx (24 kHz direct path) + C++ ISTFT
   → HTTP: GET /tts_stream · POST /tts · GET /healthz
 ```
 
-## Build
+Details, design decisions and the full verification record: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-Requirements: CMake ≥ 3.20, C++20 compiler (GCC ≥ 11 / clang ≥ 16), ONNX Runtime C++ library, piper-phonemize (espeak-ng).
+## Quick start
+
+Requirements: Linux x86-64, CMake ≥ 3.20, C++20 compiler (GCC ≥ 11 / clang ≥ 16), curl/git. Model export additionally needs Python 3 with torch (build-time only).
 
 ```sh
-# third_party/ layout:
-#   third_party/onnxruntime-linux-x64-<ver>/   (official ORT release)
-#   third_party/piper-phonemize/{lib,include,espeak-ng-data}
-cd src
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+# 1. Third-party build dependencies:
+#    ONNX Runtime 1.32.0 (official release) + piper-phonemize v1.5.9 (built
+#    from source) + espeak-ng data
+./scripts/fetch_third_party.sh
+
+# 2. Build
+cmake -S src -B src/build -DCMAKE_BUILD_TYPE=Release
+cmake --build src/build -j
+# -> src/build/luxtts-cli, src/build/luxtts-server
 ```
 
-Binaries: `luxtts-cli` (synthesis from text or dumped tokens; parity/debug modes) and `luxtts-server` (HTTP service, self-contained `$ORIGIN/../lib` RPATH).
+### Model assets (build-time only)
 
-## Model assets
+Runtime assets live in `models/` (not in this repo). Produce them once with the export scripts — Python + torch are needed at this step only; the runtime is pure C++:
 
-Runtime assets live in `models/` (not in this repo):
+```sh
+pip install -r export/requirements.txt
+git clone https://github.com/ysharma3501/LuxTTS          # reference code (zipvoice package)
+hf download YatharthS/LuxTTS --local-dir models/luxtts   # checkpoint (~1 GB)
+# Mainland China mirror:
+#   modelscope download --model hf/YatharthS-LuxTTS --local-dir models/luxtts
 
-| File | Source |
+# Frontend dictionaries + golden corpus -> models/frontend/
+python3 export/convert_dicts.py
+
+# Reference audio for your voice (3–10 s, clean speech) + its exact transcript:
+REF=your_reference.wav; TXT="exact transcript of the reference audio"
+
+python3 export/export_prod.py    --ref-wav $REF --ref-text "$TXT"  # text_encoder_prod.onnx (+ copies fm_decoder.onnx)
+python3 export/vocoder_export.py --ref-wav $REF                    # vocoder_front.onnx (parity-checked)
+python3 export/encode_prompt.py  --ref-wav $REF --ref-text "$TXT"  # prompt.bin — the cloned voice
+```
+
+`--ref-wav`/`--ref-text` decide the voice you hear: the runtime synthesizes in the timbre of that reference audio. Defaults for `--luxtts-src` (LuxTTS clone, `../LuxTTS`) and `--model-dir` (checkpoint, `models/luxtts`) can be overridden per script or via `LUXTTS_SRC` / `LUXTTS_MODEL_DIR`.
+
+### Run
+
+```sh
+# CLI (writes float32 WAV + RTF stats)
+./src/build/luxtts-cli --models models --text "你好，世界。" --out hello.wav
+
+# HTTP service (run from the repo root, or set MODELS_DIR/ESPEAK_DATA explicitly)
+./src/build/luxtts-server
+```
+
+## HTTP API
+
+| Endpoint | Response |
 |---|---|
-| `text_encoder_prod.onnx`, `fm_decoder.onnx` | exported from the LuxTTS checkpoint (`export/export_prod.py`, `fm_decoder.onnx` ships with the LuxTTS repo) |
-| `vocoder_front.onnx` | exported from `vocoder/vocos.bin` (`export/vocoder_export.py`) |
-| `prompt.bin` | reference-audio encoding, frozen offline (`export/encode_prompt.py`) |
-| `frontend/` | pypinyin/jieba dictionaries, syllable→token map, token table (`export/convert_dicts.py`) |
+| `GET /tts_stream?text=...` | int16 PCM, 24 kHz mono (`audio/x-pcm`) |
+| `POST /tts` `{"text": "..."}` | WAV (1ch/16bit/24kHz) |
+| `GET /healthz` | `{"ok":true,...}` |
 
-The `export/` scripts run at build time only (Python + torch); the runtime is pure C++.
+Env: `PORT` (default 9014), `MODELS_DIR` (default `models`), `ESPEAK_DATA` (default `third_party/piper-phonemize/espeak-ng-data`), `THREADS` (default 16). The protocol matches the reference `luxtts_server.py`, so existing clients swap in without changes. Synthesis is serialized (conversational traffic is naturally serial). The server has no auth/TLS — run it on a trusted network or behind a reverse proxy.
 
-## Service
-
-```sh
-PORT=9013 THREADS=16 MODELS_DIR=... ESPEAK_DATA=... ./build/luxtts-server
-# GET  /tts_stream?text=...  → int16 PCM 24 kHz
-# POST /tts {"text": "..."}  → WAV
-# GET  /healthz
-```
-
-A systemd unit template ships as `luxtts.cpp.service`.
+A systemd unit template ships as [luxtts.cpp.service](luxtts.cpp.service) (adjust paths, then `systemctl enable --now`). `cmake --install <prefix>` lays out `bin/` + `lib/` with a self-contained `$ORIGIN/../lib` RPATH.
 
 ## Verification
 
-- Frontend token parity vs the reference Python frontend: 18/20 corpus sentences exact (2 known jieba-HMM segmentation divergences)
-- English normalizer fuzz: 342/342 exact vs `inflect`
-- Graph pipeline vs torch reference (same seed): waveform corr = 1.00000000, lengths exact
-- ASR loopback: verbatim-correct on production sentences
+- Frontend token parity vs the reference Python frontend: **18/20** corpus sentences exact (2 known jieba-HMM segmentation divergences, documented)
+- Chinese number normalization (cn2an) parity: **15/15** exact
+- English normalizer fuzz: **342/342** exact vs `inflect`-based reference
+- Graph pipeline vs torch reference (same seed): waveform **corr = 1.00000000**, lengths exact (production duration formula)
+- Vocoder export parity: max|diff| = 5.8e-06 (float32 rounding level)
+- ASR loopback: verbatim-correct on production sentences; waveform-equivalent across platforms
 
-See `docs/REPORT.md` for the full research and migration record.
+Run the parity tests yourself: [tests/](tests/) (CI runs the two model-free strict checks on every push).
+
+## Project layout
+
+```
+src/        C++ runtime: frontend, pipeline, CLI, HTTP server (CMake)
+export/     build-time Python: dictionary dump, ONNX exports, prompt encoding
+tests/      parity harnesses (frontend tokens, cn2an, English normalizer)
+scripts/    third_party fetch script (ONNX Runtime, piper-phonemize, espeak-ng data)
+docs/       ARCHITECTURE.md (+ 简体中文) — design & verification record
+demo/       sample audio
+models/     runtime assets (generated, not committed — see Quick start)
+third_party/  build dependencies (fetched, not committed)
+```
+
+## Related work
+
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) natively supports ZipVoice (the family LuxTTS belongs to) with an official int8 distill model. We A/B-tested it: standard Euler sampling + its frontend produced audible artifacts (high-frequency noise bursts, wrong readings for polyphones whose lexicon entries are wrong) where the LuxTTS pipeline is clean — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#related-work). That comparison is why this project is a full native port rather than a sherpa-onnx integration.
 
 ## License
 
-Apache 2.0 (this code). Model assets: LuxTTS/ZipVoice are Apache 2.0. espeak-ng (via piper-phonemize) is GPL; pypinyin/jieba/cn2an/inflect data carry their own licenses.
+- This code: **Apache 2.0** (see [LICENSE](LICENSE)).
+- The runtime binary links [piper-phonemize](https://github.com/csukuangfj/piper-phonemize) (**GPL-3.0**, which statically bundles [espeak-ng](https://github.com/espeak-ng/espeak-ng), GPL-3.0). Distributing that binary therefore carries GPL obligations for the linked component; building from source for internal use is unaffected.
+- Model assets: LuxTTS / ZipVoice are **Apache 2.0**.
+- Frontend dictionary data derives from pypinyin / jieba / cn2an / inflect — those projects carry their own licenses.

@@ -1,26 +1,51 @@
 #!/usr/bin/env python3
-"""导出生产公式的 text_encoder ONNX（text_encoder_prod.onnx）+ 验证对照 torch generate()。
+"""Export the production-formula text encoder (text_encoder_prod.onnx) and
+verify it against the torch generate() reference.
 
-根因（2027-01-01 实证）：仓库自带 text_encoder.onnx 的时长公式
-  features_len = ceil(pl/ptl × (ptl+tl)/speed)          ← 无 +pl、tokens_len 用 cat 长度
-与生产 torch 路径（ZipVoiceDistill.sample → ratio_duration）不同：
-  L = pl + ceil(pl/ptl × tl/speed)                       ← +pl、tl 仅文本 token
-→ 长度/韵律差异（长句 822 vs 897 帧）。
+Why a re-export (empirically established 2027-01-01): the official bundled
+text_encoder.onnx uses a different duration formula —
+    features_len = ceil(pl/ptl × (ptl+tl)/speed)     ← no +pl, tokens_len from cat
+while the production torch path (ZipVoiceDistill.sample -> ratio_duration) uses
+    L = pl + ceil(pl/ptl × tl/speed)                 ← +pl, tl counts text tokens only
+which changes length/prosody (822 vs 897 frames on a long sentence).
 
-其余语义官方包装器与生产一致（实证）：
-  - text_condition 构造（embed 前 S 行各重复 token_dur 次 + pad 行填充余数）≡ 生产 gather
-    （avg=L//S 每 token、末位余数 → 索引 S = pad 行）；
-  - padding_mask 仅末行 True；fm_decoder B=1 时 padding_mask 全 False ≡ 无 mask（自带
-    fm_decoder.onnx 无 padding_mask 输入，行为等价，沿用）。
+Everything else in the official wrapper matches production (verified):
+  - text_condition construction (repeat each of the first S embed rows
+    token_dur times + pad row for the remainder) ≡ production gather;
+  - padding_mask True only on the last row; fm_decoder at B=1 treats the mask
+    as all-False ≡ no mask (the bundled fm_decoder.onnx has no padding_mask
+    input; behavior-equivalent, kept as-is).
 
-本脚本：复制官方 OnnxTextModel 结构，公式改生产版，额外输出 features_len 标量；
-验证 = 图链路（seed 42）vs torch generate()（seed 42）波形对照。
+This script: clone the official OnnxTextModel structure with the production
+formula + an extra features_len scalar output; verification = graph pipeline
+(seed 42) vs torch generate() (seed 42) waveform comparison.
+
+Usage:
+  python3 export/export_prod.py --ref-wav REF.wav --ref-text "transcript of REF.wav" \
+      [--luxtts-src PATH] [--model-dir PATH] [--out DIR]
 """
+import argparse
+import os
+import shutil
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "/home/chengda/LuxTTS")
+REPO = Path(__file__).resolve().parent.parent
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--luxtts-src", default=os.environ.get("LUXTTS_SRC", str(REPO.parent / "LuxTTS")),
+                    help="path to a LuxTTS clone (github.com/ysharma3501/LuxTTS)")
+parser.add_argument("--model-dir", default=os.environ.get("LUXTTS_MODEL_DIR", str(REPO / "models" / "luxtts")),
+                    help="LuxTTS checkpoint dir (HF YatharthS/LuxTTS)")
+parser.add_argument("--out", default=str(REPO / "models"), help="output directory (default models/)")
+parser.add_argument("--ref-wav", required=True, help="reference audio wav (for verification)")
+parser.add_argument("--ref-text", required=True, help="fixed transcript of the reference audio")
+args = parser.parse_args()
+
+sys.path.insert(0, args.luxtts_src)
 import torch.jit as _jit
 
+# torch >= 2.16 moved torch.jit.script/trace internals; LuxTTS imports still expect them
 if not hasattr(_jit, "script"):
     _jit.script = _jit._script.script
 if not hasattr(_jit, "trace"):
@@ -33,14 +58,13 @@ import torch.nn as nn
 import torchaudio
 import zipvoice.modeling_utils as _mu
 
-# 生产固定转写（transcriber stub——与 luxtts_server.py 一致）
-REF_TEXT = "希望你以后能够做的比我还好呦。"
-_mu.pipeline = lambda *a, **k: (lambda x: {"text": REF_TEXT})
+# transcriber stub with the fixed reference transcript (matches production behavior)
+_mu.pipeline = lambda *a, **k: (lambda x: {"text": args.ref_text})
 from zipvoice.modeling_utils import generate, load_models_gpu, process_audio
 
-MODEL = "/home/chengda/luxtts-models"
-OUT = "/home/chengda/playground/luxtts.cpp/models"
-REF = "/home/chengda/mate-services/asset/zero_shot_prompt.wav"
+MODEL = Path(args.model_dir)
+OUT = Path(args.out)
+OUT.mkdir(parents=True, exist_ok=True)
 
 TEXTS = [
     "现在是二零二六年十二月三十一日下午三点十五分，一共花费一百二十八点五元。",
@@ -49,7 +73,7 @@ TEXTS = [
 
 
 class OnnxTextModelProd(nn.Module):
-    """官方 OnnxTextModel 结构 + 生产时长公式（ratio_duration）。"""
+    """Official OnnxTextModel structure + production duration formula (ratio_duration)."""
 
     def __init__(self, model: nn.Module):
         super().__init__()
@@ -66,8 +90,8 @@ class OnnxTextModelProd(nn.Module):
         embed = self.embed(cat_tokens)
         embed = self.text_encoder(x=embed, t=None, padding_mask=padding_mask)
 
-        # 生产公式（ratio_duration）：L = pl + ceil(pl/ptl × tl/speed)
-        # （官方自带版：ceil(pl/ptl × (ptl+tl)/speed)——无 +pl 且用 cat 长度，语义不同）
+        # production formula (ratio_duration): L = pl + ceil(pl/ptl × tl/speed)
+        # (official bundled version: ceil(pl/ptl × (ptl+tl)/speed) — no +pl and uses cat length, different semantics)
         features_len = prompt_features_len + torch.ceil(
             (prompt_features_len / prompt_tokens.shape[1] * tokens.shape[1] / speed)
         ).to(dtype=torch.int64)
@@ -91,11 +115,16 @@ class OnnxTextModelProd(nn.Module):
 
 
 def main():
-    model, feature_extractor, vocos, tokenizer, transcriber = load_models_gpu(MODEL, device="cuda")
+    # fm_decoder.onnx ships with the checkpoint — copy it into models/ once
+    if not (OUT / "fm_decoder.onnx").exists():
+        shutil.copy(MODEL / "fm_decoder.onnx", OUT / "fm_decoder.onnx")
+        print(f"copied fm_decoder.onnx from checkpoint -> {OUT}")
+
+    model, feature_extractor, vocos, tokenizer, transcriber = load_models_gpu(str(MODEL), device="cpu")
     model = model.cpu().eval()
     vocos = vocos.cpu().eval()
 
-    # --- 导出 ---
+    # --- export ---
     text_model = OnnxTextModelProd(model).eval()
     with torch.no_grad():
         dummy_tokens = torch.ones(1, 66, dtype=torch.long)
@@ -103,25 +132,24 @@ def main():
         torch.onnx.export(
             text_model,
             (dummy_tokens, dummy_prompt, torch.tensor([326]), torch.tensor(1.3)),
-            f"{OUT}/text_encoder_prod.onnx",
+            str(OUT / "text_encoder_prod.onnx"),
             input_names=["tokens", "prompt_tokens", "prompt_features_len", "speed"],
             output_names=["text_condition", "features_len"],
             dynamic_axes={"tokens": {1: "T"}, "prompt_tokens": {1: "P"},
                           "text_condition": {1: "L"}},
             opset_version=17, dynamo=False,
         )
-    import os
-    print(f"exported text_encoder_prod.onnx: {os.path.getsize(f'{OUT}/text_encoder_prod.onnx')/2**20:.1f} MB")
+    print(f"exported text_encoder_prod.onnx: {os.path.getsize(OUT / 'text_encoder_prod.onnx') / 2**20:.1f} MB")
 
-    # --- 验证：图链路（seed 42）vs torch generate()（seed 42）---
+    # --- verification: graph pipeline (seed 42) vs torch generate() (seed 42) ---
     import onnxruntime as ort
 
     so = ort.SessionOptions()
     so.intra_op_num_threads = 8
-    sess = ort.InferenceSession(f"{OUT}/text_encoder_prod.onnx", so, providers=["CPUExecutionProvider"])
-    sess_fm = ort.InferenceSession(f"{OUT}/fm_decoder.onnx", so, providers=["CPUExecutionProvider"])
+    sess = ort.InferenceSession(str(OUT / "text_encoder_prod.onnx"), so, providers=["CPUExecutionProvider"])
+    sess_fm = ort.InferenceSession(str(OUT / "fm_decoder.onnx"), so, providers=["CPUExecutionProvider"])
 
-    prompt = process_audio(REF, transcriber, tokenizer, feature_extractor, torch.device("cpu"),
+    prompt = process_audio(args.ref_wav, transcriber, tokenizer, feature_extractor, torch.device("cpu"),
                            target_rms=0.01, duration=5)
     prompt_tokens, prompt_features_lens, prompt_features, prompt_rms = prompt
     pl = int(prompt_features_lens[0])
@@ -135,16 +163,16 @@ def main():
         tokens = tokenizer.texts_to_token_ids([text])[0]
         tok_arr = np.array([tokens], dtype=np.int64)
         speed_arr = np.array(1.3, dtype=np.float32)
-        # text 图
+        # text graph
         tc_np, fl_np = sess.run(None, {
             "tokens": tok_arr, "prompt_tokens": pt_arr,
             "prompt_features_len": np.array([pl], dtype=np.int64), "speed": speed_arr,
         })
         L = int(fl_np.reshape(-1)[0])
         text_condition = torch.from_numpy(tc_np)  # [1, L, 100]
-        # speech_condition = pad(pf, 至 L)
+        # speech_condition = pad(pf, up to L)
         speech_condition = torch.nn.functional.pad(pf, (0, 0, 0, L - pl))
-        # 锚点采样（seed 42；fm 用自带 fm_decoder.onnx——B=1 与生产 padding_mask 等价）
+        # anchor sampling (seed 42; fm uses the bundled fm_decoder.onnx — B=1 ≡ production padding_mask)
         torch.manual_seed(42)
         x = torch.randn(1, L, 100)
         num_step, t_shift, guidance = 4, 0.9, 3.0
@@ -170,9 +198,9 @@ def main():
             wav = vocos.decode(feats).squeeze(1).clamp(-1, 1)
             if prm < 0.1:
                 wav = wav * (prm / 0.1)
-            a48 = wav.numpy().squeeze()  # 生产语义：全维 squeeze
+            a48 = wav.numpy().squeeze()  # production semantics: squeeze all dims
             a24 = torchaudio.functional.resample(torch.from_numpy(a48), 48000, 24000).numpy()
-        # 对照 torch generate()（seed 42）
+        # compare against torch generate() (seed 42)
         torch.manual_seed(42)
         with torch.no_grad():
             ref_wav = generate(prompt_tokens, prompt_features_lens, prompt_features, prompt_rms,
@@ -184,9 +212,9 @@ def main():
         d = np.abs(a24[:n] - ref24[:n])
         corr = np.corrcoef(a24[:n], ref24[:n])[0, 1] if n > 1 else 0
         print(f"[{idx}] {text[:16]}... L={L} out_frames={L - pl}")
-        print(f"    图链路: {len(a24)/24000:.3f}s | torch: {len(ref24)/24000:.3f}s")
+        print(f"    graph: {len(a24) / 24000:.3f}s | torch: {len(ref24) / 24000:.3f}s")
         print(f"    parity: max|diff|={d.max():.2e} mean={d.mean():.2e} corr={corr:.8f}")
-        sf.write(f"{OUT}/verify_prod_{idx}.wav", a24.astype(np.float32), 24000)
+        sf.write(str(OUT / f"verify_prod_{idx}.wav"), a24.astype(np.float32), 24000)
 
 
 if __name__ == "__main__":

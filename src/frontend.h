@@ -1,15 +1,22 @@
-// luxtts.cpp 前端：文本 → token ids（LuxTTS EmiliaTokenizer 的 C++ 移植）。
+// luxtts.cpp frontend: text -> token ids (C++ port of the LuxTTS
+// EmiliaTokenizer).
 //
-// 语义对照（Python 参考：~/LuxTTS/zipvoice/tokenizer/）：
-//   preprocess_text = map_punctuations（标点替换表）
-//   get_segment：字符分类（zh=U+4E00-9FA5 / en=ASCII 字母 / <>拼音 / []标签 / other）切段合并
-//   tokenize_ZH：cn2an(an2cn) → 分词 → 逐字首读音（短语词典→单字词典）→ 段内变调
-//                （_third_tone 三连音 / _bu / _yi）→ TONE3 校验 → 声母+0/韵母拆分（非法原样透传）
-//   tokenize_EN：EnglishTextNormalizer + espeak-ng 音素（Phase D-4，当前桩）
-//   tokens.txt 映射，OOV 跳过
+// Semantics mirror the Python reference (ysharma3501/LuxTTS
+// zipvoice/tokenizer/):
+//   preprocess_text = map_punctuations (punctuation replacement table)
+//   get_segment: character classification (zh=U+4E00-9FA5 / en=ASCII letters /
+//                <>pinyin / []tags / other) with segment merging
+//   tokenize_ZH: cn2an(an2cn) -> segmentation -> per-character first reading
+//                (phrase dict -> single-char dict) -> in-segment tone sandhi
+//                (_third_tone / _bu / _yi) -> TONE3 validation -> initial+0 /
+//                toned-final split (invalid readings pass through verbatim)
+//   tokenize_EN: EnglishTextNormalizer + espeak-ng phonemes (english.h)
+//   tokens.txt mapping, OOV tokens skipped
 //
-// 分词策略：max-match pypinyin 短语词典（47152 条）替代 jieba（349k）——token 级 parity 验收。
-// 变调上下文 = 分词段内（实测 lazy_pinyin(segs) 逐段转换语义）。
+// Segmentation: max-match over the dumped pypinyin phrase dict (47k entries)
+// plus jieba words (349k) — accepted at token-level parity vs the reference.
+// Tone-sandhi context = within a segmented run (lazy_pinyin(segs) per-segment
+// semantics, verified empirically).
 
 #pragma once
 
@@ -22,11 +29,11 @@
 namespace luxtts {
 
 struct FrontendDicts {
-    std::unordered_map<std::string, std::vector<std::string>> phrases;  // 短语 → 逐字 TONE3 读音
-    std::unordered_map<std::string, std::string> singles;               // 单字 → TONE3 首读音
-    std::unordered_map<std::string, std::vector<std::string>> syllables;  // TONE3 音节 → token 列表
-    std::unordered_map<std::string, int32_t> token2id;                  // token → id
-    std::unordered_set<std::string> seg_dict;                           // 分词词典（jieba 词 + pypinyin 短语）
+    std::unordered_map<std::string, std::vector<std::string>> phrases;  // phrase -> per-char first readings (TONE3)
+    std::unordered_map<std::string, std::string> singles;               // char -> first reading (TONE3)
+    std::unordered_map<std::string, std::vector<std::string>> syllables;  // TONE3 syllable -> token list
+    std::unordered_map<std::string, int32_t> token2id;                  // token -> id
+    std::unordered_set<std::string> seg_dict;                           // segmentation dict (jieba words + pypinyin phrases)
     size_t max_seg_len = 0;
 };
 
@@ -34,12 +41,12 @@ class Frontend {
 public:
     static Frontend load(const std::string & dict_dir);
 
-    // 生产语义：texts_to_token_ids([text])[0]
+    // Production semantics: texts_to_token_ids([text])[0]
     std::vector<int32_t> text_to_token_ids(const std::string & text) const;
-    // 中间产物（parity 调试用）
+    // Intermediate artifact (parity debugging)
     std::vector<std::string> text_to_tokens(const std::string & text) const;
 
-    // cn2an.transform(text, "an2cn") 独立移植（parity 单测用）
+    // Standalone port of cn2an.transform(text, "an2cn") (parity unit test)
     static std::string cn2an_an2cn(const std::string & text);
 
 private:
@@ -47,8 +54,8 @@ private:
 
     std::vector<std::pair<std::string, std::string>> get_segment(const std::string & text) const;
     std::vector<std::string> tokenize_zh(const std::string & text) const;
-    std::vector<std::string> tokenize_en(const std::string & text) const;  // 桩：Phase D-4
-    std::vector<std::string> segment_zh_run(const std::string & text) const;  // max-match 分词
+    std::vector<std::string> tokenize_en(const std::string & text) const;
+    std::vector<std::string> segment_zh_run(const std::string & text) const;  // max-match segmentation
 };
 
 }  // namespace luxtts

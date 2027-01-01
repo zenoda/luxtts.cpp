@@ -1,12 +1,15 @@
-// luxtts.cpp CLI：流水线联调 + 试听（Phase E 起合成逻辑归 Pipeline，服务与 CLI 共用）。
+// luxtts.cpp CLI: synthesis + frontend parity/debug helpers.
+// Synthesis logic lives in Pipeline (shared with the HTTP server).
 //
-// 模式：
-//   --text TEXT --out F.wav        全链路（前端→合成）
-//   --tokens tokens.bin --out F.wav  token 直入（联调）
-//   --dump-tokens TEXT             前端 token dump（parity 对照）
-//   --cn2an TEXT / --en-normalize TEXT  前端组件独立 parity
+// Modes:
+//   --text TEXT --out F.wav            full pipeline (frontend -> synthesis)
+//   --tokens tokens.bin --out F.wav    token input (integration/debug)
+//   --dump-tokens TEXT                 frontend token dump (parity vs Python)
+//   --cn2an TEXT / --en-normalize TEXT standalone frontend component parity
 //
-// 生产参数固定（num_step=4/t_shift=0.9/guidance=3.0/speed=1.3/seed=42）——Pipeline 内固化。
+// Model directory: --models or $MODELS_DIR (default ./models); see README for
+// how to produce the assets. Sampling params are fixed to production LuxTTS
+// values inside Pipeline (num_step=4, t_shift=0.9, guidance=3.0, speed=1.3).
 
 #include <cstdint>
 #include <cstdio>
@@ -24,11 +27,11 @@ namespace {
 
 std::vector<int64_t> load_tokens(const std::string & path) {
     std::ifstream f(path, std::ios::binary);
-    if (!f) throw std::runtime_error("无法打开 " + path);
+    if (!f) throw std::runtime_error("cannot open " + path);
     constexpr size_t magic_len = 9;  // "MATETOKS1"
     char magic[10] = {};
     f.read(magic, magic_len);
-    if (std::memcmp(magic, "MATETOKS1", magic_len) != 0) throw std::runtime_error("tokens.bin magic 不符");
+    if (std::memcmp(magic, "MATETOKS1", magic_len) != 0) throw std::runtime_error("tokens.bin: bad magic");
     uint32_t n = 0;
     f.read(reinterpret_cast<char *>(&n), 4);
     std::vector<int32_t> ids(n);
@@ -58,8 +61,7 @@ void write_wav_f32(const std::string & path, const float * x, size_t n, int sr) 
 }  // namespace
 
 int main(int argc, char ** argv) {
-    std::string models = "/home/chengda/playground/luxtts.cpp/models";
-    std::string tokens_path, out_path, text, dump_text, cn2an_text, en_normalize_text, espeak_data;
+    std::string models, tokens_path, out_path, text, dump_text, cn2an_text, en_normalize_text, espeak_data;
     int threads = 8;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -73,11 +75,16 @@ int main(int argc, char ** argv) {
         else if (a == "--dump-tokens") dump_text = next();
         else if (a == "--cn2an") cn2an_text = next();
         else if (a == "--en-normalize") en_normalize_text = next();
-        else { std::fprintf(stderr, "未知参数 %s\n", a.c_str()); return 2; }
+        else { std::fprintf(stderr, "unknown argument: %s\n", a.c_str()); return 2; }
+    }
+
+    if (models.empty()) {
+        const char * env = std::getenv("MODELS_DIR");
+        models = (env && *env) ? env : "models";
     }
     if (espeak_data.empty()) espeak_data = models + "/../third_party/piper-phonemize/espeak-ng-data";
 
-    // 组件级 parity 调试
+    // Component-level parity debugging (no model assets needed)
     if (!en_normalize_text.empty()) {
         std::printf("%s\n", luxtts::en::normalize(en_normalize_text).c_str());
         return 0;
@@ -102,7 +109,7 @@ int main(int argc, char ** argv) {
     }
 
     if (tokens_path.empty() && text.empty()) {
-        std::fprintf(stderr, "需要 --tokens tokens.bin 或 --text 文本\n");
+        std::fprintf(stderr, "need --tokens tokens.bin or --text TEXT\n");
         return 2;
     }
 
@@ -120,11 +127,13 @@ int main(int argc, char ** argv) {
         std::printf("T_cond=%lld T_out=%lld pcm=%zu (%.2fs @24kHz) synth=%.2fs RTF=%.3f\n",
                     (long long)st.T_cond, (long long)st.T_out, pcm.size(), dur, st.seconds,
                     dur > 0 ? st.seconds / dur : 0.0);
-        if (out_path.empty()) out_path = "/home/chengda/playground/luxtts.cpp/out_cli.wav";
+        if (out_path.empty()) out_path = "out.wav";
         write_wav_f32(out_path, pcm.data(), pcm.size(), 24000);
         std::printf("wrote %s\n", out_path.c_str());
     } catch (const std::exception & e) {
-        std::fprintf(stderr, "错误: %s\n", e.what());
+        std::fprintf(stderr, "error: %s\n", e.what());
+        std::fprintf(stderr, "(models dir: %s — pass --models or set MODELS_DIR; see README)\n",
+                     models.c_str());
         return 1;
     }
     return 0;

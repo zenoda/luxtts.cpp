@@ -1,18 +1,24 @@
-// luxtts.cpp 英文前端：EnglishTextNormalizer 移植 + piper_phonemize（espeak-ng）音素化。
+// luxtts.cpp English frontend: EnglishTextNormalizer port + piper_phonemize
+// (espeak-ng) phonemization.
 //
-// 语义对照（Python 参考：~/LuxTTS/zipvoice/tokenizer/normalizer.py + piper_phonemize）：
-//   normalize = expand_abbreviations（20 缩写、大小写不敏感整词替换）
-//             + normalize_numbers（顺序：逗号数字 → £ → $ → 分数 → 小数 → 百分 → 序数 → 裸数字）
-//   裸数字 _expand_number：1000<num<3000 年份特例（2000/2001-2009/%100==0/else group=2+去逗号），
-//   其余 number_to_words(num, andword="")
-//   音素化：phonemize_espeak(text, "en-us") → 句列表展平（tokenize_EN 的 reduce(x+y)）
+// Semantics mirror the Python reference (ysharma3501/LuxTTS
+// zipvoice/tokenizer/normalizer.py + piper_phonemize):
+//   normalize = expand_abbreviations (20 abbreviations, case-insensitive
+//               whole-word replacement)
+//             + normalize_numbers (order: comma numbers -> £ -> $ -> fractions
+//               -> decimals -> percent -> ordinals -> bare numbers)
+//   bare numbers _expand_number: year special cases for 1000<n<3000
+//               (2000 / 2001-2009 / %100==0 / else group=2 + strip commas),
+//               otherwise number_to_words(num, andword="")
+//   phonemization: phonemize_espeak(text, "en-us") -> flatten sentence list
+//               (reduce(x+y) in tokenize_EN)
 //
-// inflect 行为实证（2027-01-01 探针）：
-//   101→"one hundred one"（andword=""）/ 1998→"one thousand, nine hundred and ninety-eight"
-//   / 1100→"one thousand, one hundred"（余数≥100 逗号）/ 1001→"one thousand one"（余数<100 空格）
-//   / 2026→"two thousand twenty-six" / group=2 年份模式：2005→"twenty, oh five"、1050→"ten, fifty"
-//   / ordinal：three→third、twenty-one→twenty-first
-//   _expand_number else 分支：number_to_words(num, andword="", zero="oh", group=2).replace(", ", " ")
+// inflect behavior verified empirically (2027-01-01 probes):
+//   101 -> "one hundred one" (andword="") / 1998 -> "one thousand, nine hundred and ninety-eight"
+//   / 1100 -> "one thousand, one hundred" (remainder >=100: comma) / 1001 -> "one thousand one" (remainder <100: space)
+//   / 2026 -> "two thousand twenty-six" / group=2 year mode: 2005 -> "twenty, oh five", 1050 -> "ten, fifty"
+//   / ordinal: three -> third, twenty-one -> twenty-first
+//   _expand_number else branch: number_to_words(num, andword="", zero="oh", group=2).replace(", ", " ")
 
 #pragma once
 
@@ -22,18 +28,19 @@
 namespace luxtts {
 namespace en {
 
-// inflect.number_to_words 移植（andword/zero/group 参数对齐 inflect 约定）
+// Port of inflect.number_to_words (andword/zero/group parameters aligned with inflect conventions)
 std::string number_to_words(long long n, const std::string & andword = "and",
                             const std::string & zero = "", int group = 3);
 
-// inflect.ordinal 移植（末词变序数：twenty-one→twenty-first）
+// Port of inflect.ordinal (last word becomes ordinal: twenty-one -> twenty-first)
 std::string ordinal(const std::string & words);
 
-// EnglishTextNormalizer.normalize 全移植
+// Full port of EnglishTextNormalizer.normalize
 std::string normalize(const std::string & text);
 
-// piper_phonemize：音素化（返回句列表，每句音素串列表；生产 tokenize_EN 展平）
-// 需先初始化（PiperPhonemizeInitialize）；失败返回空。
+// piper_phonemize: phonemize (returns list of sentences, each a list of
+// phoneme strings; production tokenize_EN flattens); must be initialized
+// first (PiperPhonemizeInitialize); returns empty on failure.
 std::vector<std::vector<std::string>> phonemize_espeak(const std::string & text,
                                                        const std::string & voice = "en-us");
 void phonemize_init(const std::string & data_dir);

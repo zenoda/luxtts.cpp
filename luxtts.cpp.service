@@ -1,14 +1,29 @@
+# systemd unit template for luxtts-server.
+#
+# Copy to /etc/systemd/system/luxtts.service (system-wide) or
+# ~/.config/systemd/user/luxtts.service (user-level), then adjust the
+# /opt/luxtts.cpp paths below to your installation. Expected layout after
+# `cmake --install`:
+#
+#   /opt/luxtts.cpp/
+#   ├── bin/luxtts-server        (ExecStart)
+#   ├── lib/*.so                 (installed automatically by cmake --install)
+#   ├── models/                  (runtime assets — see README "Model assets")
+#   └── espeak-ng-data/          (third_party/piper-phonemize/espeak-ng-data)
+#
+# Then: sudo systemctl daemon-reload && sudo systemctl enable --now luxtts
+
 [Unit]
-Description=luxtts.cpp native TTS（C++/ORT，LuxTTS 生产语义，端口 9013）
+Description=luxtts.cpp native TTS server (C++ / ONNX Runtime)
 After=network.target
 
 [Service]
-WorkingDirectory=/home/chengda/mate-services/luxtts.cpp
+WorkingDirectory=/opt/luxtts.cpp
 Environment=PORT=9013
 Environment=THREADS=16
-Environment=MODELS_DIR=/home/chengda/mate-services/luxtts.cpp/models
-Environment=ESPEAK_DATA=/home/chengda/mate-services/luxtts.cpp/espeak-data
-ExecStart=/home/chengda/mate-services/luxtts.cpp/bin/luxtts-server
+Environment=MODELS_DIR=/opt/luxtts.cpp/models
+Environment=ESPEAK_DATA=/opt/luxtts.cpp/espeak-ng-data
+ExecStart=/opt/luxtts.cpp/bin/luxtts-server
 Restart=always
 RestartSec=3
 
