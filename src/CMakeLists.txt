@@ -52,14 +52,18 @@ set_target_properties(luxtts-server PROPERTIES
     INSTALL_RPATH "$ORIGIN/../lib")
 
 # Install layout: <prefix>/bin/{luxtts-cli,luxtts-server} + <prefix>/lib/*.so
+# (runtime prefix vars are escaped so `cmake --install --prefix` overrides work)
 install(TARGETS luxtts-cli luxtts-server RUNTIME DESTINATION bin)
 install(CODE "
-    file(INSTALL ${ORT_DIR}/lib/libonnxruntime.so.${ORT_VERSION}
-         DESTINATION ${CMAKE_INSTALL_PREFIX}/lib)
-    file(CREATE_LINK libonnxruntime.so.${ORT_VERSION}
-         ${CMAKE_INSTALL_PREFIX}/lib/libonnxruntime.so.1 SYMBOLIC)
-    file(CREATE_LINK libonnxruntime.so.1
-         ${CMAKE_INSTALL_PREFIX}/lib/libonnxruntime.so SYMBOLIC)
-    file(INSTALL ${PIPER_DIR}/lib/libpiper_phonemize_core.so
-         DESTINATION ${CMAKE_INSTALL_PREFIX}/lib)
+    set(_libdir \$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib)
+    file(INSTALL ${ORT_DIR}/lib/libonnxruntime.so.${ORT_VERSION} DESTINATION \${_libdir})
+    if(NOT EXISTS \${_libdir}/libonnxruntime.so.1)
+        file(CREATE_LINK libonnxruntime.so.${ORT_VERSION}
+             \${_libdir}/libonnxruntime.so.1 SYMBOLIC)
+    endif()
+    if(NOT EXISTS \${_libdir}/libonnxruntime.so)
+        file(CREATE_LINK libonnxruntime.so.1
+             \${_libdir}/libonnxruntime.so SYMBOLIC)
+    endif()
+    file(INSTALL ${PIPER_DIR}/lib/libpiper_phonemize_core.so DESTINATION \${_libdir})
 ")
