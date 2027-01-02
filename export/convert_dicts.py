@@ -68,13 +68,12 @@ load_phrases_dict(POLYPHONE_FIXES)
 
 
 # --- dictionary dump ---
-# phrase dictionary: pypinyin phrases_dict ({phrase: [[c1 reading], [c2 reading], ...]})
-from pypinyin import phrases_dict as _pd_mod
-
-phrase_src = _pd_mod.phrases_dict
-from pypinyin import pinyin_dict as _pymod
-
-single_src = _pymod.pinyin_dict
+# Sources are the engine dictionaries (pypinyin.constants), not the static
+# module defaults: load_phrases_dict/load_single_dict update these copies, so
+# new POLYPHONE_FIXES phrases are included in the dump (iterating the module
+# defaults would silently drop them). Same format: phrase -> per-character
+# readings; PINYIN_DICT keys are Unicode code points (int).
+from pypinyin.constants import PHRASES_DICT as phrase_src, PINYIN_DICT as single_src
 
 
 def to_tone3_seq(s: str) -> list:

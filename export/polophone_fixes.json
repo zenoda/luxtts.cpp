@@ -1,4 +1,7 @@
 {
-  "_comment": "Polyphone fixes applied to the pypinyin phrase dictionary before dumping (export/convert_dicts.py). Format matches pypinyin load_phrases_dict: phrase -> per-character toned readings. The default pypinyin dictionary misreads 查查 as zhā zhā; LuxTTS production overrides it (this file reproduces the production fix, which the dumped dictionaries bake in).",
-  "查查": [["chá"], ["chá"]]
+  "_comment": "Polyphone fixes applied to the pypinyin phrase dictionary before dumping (export/convert_dicts.py). Format matches pypinyin load_phrases_dict: phrase -> per-character toned readings. The default pypinyin dictionary misreads 查查 as zhā zhā; LuxTTS production overrides it (this file reproduces the production fix, which the dumped dictionaries bake in). The 不重合/不重叠/不重复 entries pin 重 as chóng: without them the max-match segmenter can take the jieba word 不重 and split the polyphone word, and the per-char fallback reads 重 as its default zhòng.",
+  "查查": [["chá"], ["chá"]],
+  "不重合": [["bù"], ["chóng"], ["hé"]],
+  "不重叠": [["bù"], ["chóng"], ["dié"]],
+  "不重复": [["bù"], ["chóng"], ["fù"]]
 }
