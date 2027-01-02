@@ -1,6 +1,11 @@
 {
-  "_comment": "Polyphone fixes applied to the pypinyin phrase dictionary before dumping (export/convert_dicts.py). Format matches pypinyin load_phrases_dict: phrase -> per-character toned readings (untoned = neutral tone 5). The default pypinyin dictionary misreads 查查 as zhā zhā; the fix sets the verb-reduplication reading: chá + neutral second syllable (AA reduplication is neutral, like 看看 kànkan). The 不重合/不重叠/不重复 entries pin 重 as chóng: without them the max-match segmenter can take the jieba word 不重 and split the polyphone word, and the per-char fallback reads 重 as its default zhòng.",
+  "_comment": "Polyphone fixes applied to the pypinyin phrase dictionary before dumping (export/convert_dicts.py). Format matches pypinyin load_phrases_dict: phrase -> per-character toned readings (untoned = neutral tone 5). The AA reduplication entries (查查/试试/问问/说说/走走/尝尝) set the verb-reduplication reading: first syllable toned, second neutral (看看 kànkan rule); the default pypinyin dictionary misreads 查查 as zhā zhā and applies no neutral tone. 看看/想想/听听 are deliberately left unfixed: the model garbles the rare neutral finals an5/iang5/ing5 (ASR pair tests: full tone clearly intelligible, neutral degraded). The 不重合/不重叠/不重复 entries pin 重 as chóng: without them the max-match segmenter can take the jieba word 不重 and split the polyphone word, and the per-char fallback reads 重 as its default zhòng.",
   "查查": [["chá"], ["cha"]],
+  "试试": [["shì"], ["shi"]],
+  "问问": [["wèn"], ["wen"]],
+  "说说": [["shuō"], ["shuo"]],
+  "走走": [["zǒu"], ["zou"]],
+  "尝尝": [["cháng"], ["chang"]],
   "不重合": [["bù"], ["chóng"], ["hé"]],
   "不重叠": [["bù"], ["chóng"], ["dié"]],
   "不重复": [["bù"], ["chóng"], ["fù"]]
