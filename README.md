@@ -143,7 +143,7 @@ Readings come from the dumped frontend dictionaries (pypinyin-based). When a wor
 
 ```json
 {
-  "查查": [["chá"], ["chá"]],
+  "查查": [["chá"], ["cha"]],
   "嚼": [["jiáo"]],
   "东西": [["dōng"], ["xi"]]
 }

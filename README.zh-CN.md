@@ -142,7 +142,7 @@ python3 export/encode_prompt.py --ref-wav voice.wav --ref-text "voice.wav 的准
 
 ```json
 {
-  "查查": [["chá"], ["chá"]],
+  "查查": [["chá"], ["cha"]],
   "嚼": [["jiáo"]],
   "东西": [["dōng"], ["xi"]]
 }
